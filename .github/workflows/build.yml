@@ -1,0 +1,230 @@
+name: Build & Release Cross-Platform Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      python_version:
+        description: "Python version for packaging"
+        required: false
+        default: "3.12"
+        type: choice
+        options:
+          - "3.11"
+          - "3.12"
+          - "3.13"
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: win64
+            os: windows-latest
+            archive_ext: zip
+          - target: macos-arm64
+            os: macos-latest
+            archive_ext: zip
+          - target: linux-x64
+            os: ubuntu-latest
+            archive_ext: tar.gz
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-tk xvfb
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ inputs.python_version || '3.12' }}
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run pre-build self-check (Windows / macOS)
+        if: runner.os != 'Linux'
+        run: python main.py --self-check
+
+      - name: Run pre-build self-check (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python main.py --self-check
+
+      - name: Build standalone package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ffmpegBin = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          if (-not $ffmpegBin -or -not (Test-Path $ffmpegBin)) {
+            throw "Failed to locate imageio-ffmpeg binary: $ffmpegBin"
+          }
+          Write-Host "Using FFmpeg binary: $ffmpegBin"
+
+          pyinstaller --noconfirm --clean --windowed --onedir `
+            --name "VideoDubberZH" `
+            --icon "assets/app_icon.ico" `
+            --add-data "presets;presets" `
+            --add-data "assets;assets" `
+            --add-binary "$ffmpegBin;." `
+            --collect-data certifi `
+            --collect-binaries imageio_ffmpeg `
+            --collect-all tkinterdnd2 `
+            --collect-all edge_tts `
+            --collect-all yt_dlp `
+            main.py
+
+      - name: Build standalone package (macOS / Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          FFMPEG_BIN=$(python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())")
+          if [ -z "$FFMPEG_BIN" ] || [ ! -f "$FFMPEG_BIN" ]; then
+            echo "Failed to locate imageio-ffmpeg binary: $FFMPEG_BIN"
+            exit 1
+          fi
+          echo "Using FFmpeg binary: $FFMPEG_BIN"
+
+          pyinstaller --noconfirm --clean --windowed --onedir \
+            --name "VideoDubberZH" \
+            --icon "assets/app_icon.png" \
+            --add-data "presets:presets" \
+            --add-data "assets:assets" \
+            --add-binary "$FFMPEG_BIN:." \
+            --collect-data certifi \
+            --collect-binaries imageio_ffmpeg \
+            --collect-all tkinterdnd2 \
+            --collect-all edge_tts \
+            --collect-all yt_dlp \
+            main.py
+
+      - name: Verify packaged executable (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $exePath = ".\dist\VideoDubberZH\VideoDubberZH.exe"
+          if (-not (Test-Path $exePath)) {
+            throw "Packaged executable not found at $exePath"
+          }
+          $proc = Start-Process -FilePath $exePath -ArgumentList "--self-check" -Wait -PassThru -NoNewWindow
+          if ($proc.ExitCode -ne 0) {
+            throw "Packaged executable self-check failed with exit code $($proc.ExitCode)"
+          }
+
+      - name: Verify packaged executable (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          ./dist/VideoDubberZH.app/Contents/MacOS/VideoDubberZH --self-check
+
+      - name: Verify packaged executable (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          xvfb-run -a ./dist/VideoDubberZH/VideoDubberZH --self-check
+
+      - name: Prepare release archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Copy-Item "config.example.json" -Destination "dist\VideoDubberZH\" -Force
+          Copy-Item "LICENSE" -Destination "dist\VideoDubberZH\" -Force
+          Copy-Item "README.md" -Destination "dist\VideoDubberZH\" -Force
+
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $suffix = $env:GITHUB_REF_NAME
+          } else {
+            $suffix = $env:GITHUB_SHA.Substring(0, 7)
+          }
+          $archiveName = "VideoDubberZH-$suffix-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          $archivePath = "dist\$archiveName"
+
+          7z a -tzip $archivePath ".\dist\VideoDubberZH\*"
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to create zip archive $archivePath"
+          }
+
+          "ARCHIVE_NAME=$archiveName" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "ARCHIVE_PATH=$archivePath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
+      - name: Prepare release archive (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          mkdir -p dist/release_pkg
+          cp -R dist/VideoDubberZH.app dist/release_pkg/
+          cp config.example.json LICENSE README.md dist/release_pkg/
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            SUFFIX="$GITHUB_REF_NAME"
+          else
+            SUFFIX="${GITHUB_SHA:0:7}"
+          fi
+          ARCHIVE_NAME="VideoDubberZH-${SUFFIX}-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          ARCHIVE_PATH="dist/${ARCHIVE_NAME}"
+
+          ditto -c -k --sequesterRsrc dist/release_pkg "$ARCHIVE_PATH"
+
+          echo "ARCHIVE_NAME=${ARCHIVE_NAME}" >> "$GITHUB_ENV"
+          echo "ARCHIVE_PATH=${ARCHIVE_PATH}" >> "$GITHUB_ENV"
+
+      - name: Prepare release archive (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cp config.example.json LICENSE README.md dist/VideoDubberZH/
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            SUFFIX="$GITHUB_REF_NAME"
+          else
+            SUFFIX="${GITHUB_SHA:0:7}"
+          fi
+          ARCHIVE_NAME="VideoDubberZH-${SUFFIX}-${{ matrix.target }}.${{ matrix.archive_ext }}"
+          ARCHIVE_PATH="dist/${ARCHIVE_NAME}"
+
+          tar -czf "$ARCHIVE_PATH" -C dist VideoDubberZH
+
+          echo "ARCHIVE_NAME=${ARCHIVE_NAME}" >> "$GITHUB_ENV"
+          echo "ARCHIVE_PATH=${ARCHIVE_PATH}" >> "$GITHUB_ENV"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARCHIVE_NAME }}
+          path: ${{ env.ARCHIVE_PATH }}
+          retention-days: 30
+
+  release:
+    name: Create GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
