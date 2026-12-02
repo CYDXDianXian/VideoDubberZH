@@ -10,7 +10,7 @@
 
 <p align="center">
   <img alt="Python" src="https://img.shields.io/badge/Python-3.10%2B-blue" />
-  <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows-0078D6" />
+  <img alt="Platform" src="https://img.shields.io/badge/Platform-Windows%20%7C%20macOS%20%7C%20Linux-0078D6" />
   <img alt="License" src="https://img.shields.io/badge/License-MIT-green" />
 </p>
 
@@ -53,7 +53,7 @@
 
 ### 1. 环境准备
 
-- 推荐 **Windows 10/11 + Python 3.10+**（已在 Python 3.14 下完整测试通过）
+- 支持 **Windows / macOS / Linux** + **Python 3.10+**（Windows 10/11 体验最佳，已在 Python 3.12~3.14 下测试通过；Linux 下需确保系统已安装 `python3-tk`）
 - 若需下载 YouTube 视频，建议本机已安装 [Node.js](https://nodejs.org/)（供 `yt-dlp` 解析签名）
 
 安装基础依赖（内置 `imageio-ffmpeg` 无需单独配置 FFmpeg）：
@@ -95,9 +95,18 @@ python main.py --resume "jobs\local_demo_xxxxxxxx" --from-stage tts_align
 python main.py --self-check
 ```
 
-### 4. 打包为独立 `.exe` 程序
+### 4. 打包独立程序（云端自动构建 / 本地打包）
 
-双击 [打包独立EXE.bat](打包独立EXE.bat)，脚本将自动调用 PyInstaller 把核心代码、预设术语表、图标、`tkinterdnd2` 与 FFmpeg 打包输出至 `dist/VideoDubberZH/VideoDubberZH.exe`。
+#### 方式 A：GitHub Actions 跨平台云端打包（推荐）
+
+仓库已内置 [build.yml](.github/workflows/build.yml) 工作流，可一键并行构建 **Windows (`win64`)**、**macOS (`macos-arm64`)** 与 **Linux (`linux-x64`)** 三端独立可执行程序（内置 FFmpeg，无需本地配置 Python 环境）：
+
+- **自动发布 Release**：推送 `v*` 标签（如 `git tag v1.0.0 && git push origin v1.0.0`），构建并自检通过后会自动在 GitHub **Releases** 页面发布三端压缩包。
+- **手动触发构建**：在 GitHub 仓库 **Actions** -> **Build & Release Cross-Platform Packages** 中点击 **Run workflow**，构建完成后可在 **Artifacts** 下载对应平台压缩包。
+
+#### 方式 B：本地打包（Windows）
+
+双击本地打包脚本 [打包独立EXE.bat](打包独立EXE.bat)（或直接运行 `pyinstaller`），将核心代码、预设术语表、图标、`tkinterdnd2` 与 FFmpeg 打包输出至 `dist/VideoDubberZH/VideoDubberZH.exe`。
 
 ---
 
@@ -105,10 +114,11 @@ python main.py --self-check
 
 ```text
 .
+├── .github/workflows/
+│   └── build.yml           # GitHub Actions 跨平台云端打包与发布工作流
 ├── main.py                 # GUI / CLI 统一入口
 ├── 启动工具.vbs             # Windows 无黑框快捷启动
 ├── 启动工具.bat             # Windows 控制台调试启动
-├── 打包独立EXE.bat          # PyInstaller 一键打包脚本
 ├── config.example.json     # 配置文件模板
 ├── requirements.txt        # 基础运行依赖
 ├── requirements-asr.txt    # 可选本地 Whisper 语音识别依赖
