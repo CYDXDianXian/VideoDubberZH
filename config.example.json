@@ -1,0 +1,34 @@
+{
+  "translation": {
+    "engine": "llm",
+    "provider_type": "openai",
+    "preset_name": "DeepSeek",
+    "api_base": "https://api.deepseek.com/v1",
+    "api_key": "",
+    "model": "deepseek-chat",
+    "temperature": 0.3,
+    "batch_size": 20,
+    "auto_compress_overlong": true,
+    "translate_chapters": true,
+    "fallback_free_if_no_key": true
+  },
+  "network": {
+    "proxy": ""
+  },
+  "defaults": {
+    "output_dir": "output",
+    "run_mode": "auto",
+    "voice": "zh-CN-YunyangNeural",
+    "voice_rate": "+0%",
+    "max_speed": 1.28,
+    "subtitle_mode": "hard_zh",
+    "font_name": "Microsoft YaHei",
+    "font_size": 48,
+    "margin_v": 48,
+    "audio_mode": "dual",
+    "max_height": 1080,
+    "video_encoder": "auto",
+    "glossary_name": "Blender / 3D 渲染",
+    "asr_model": "small"
+  }
+}

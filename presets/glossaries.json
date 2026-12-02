@@ -1,0 +1,72 @@
+{
+  "通用技术教程": {
+    "description": "适用于大多数英文技术、软件与科普教程",
+    "terms": {
+      "workflow": "工作流",
+      "pipeline": "管线",
+      "preset": "预设",
+      "render": "渲染",
+      "viewport": "视口",
+      "timeline": "时间轴",
+      "node": "节点",
+      "shader": "着色器",
+      "parameter": "参数",
+      "plugin": "插件",
+      "add-on": "插件",
+      "shortcut": "快捷键",
+      "frame rate": "帧率",
+      "keyframe": "关键帧"
+    }
+  },
+  "Blender / 3D 渲染": {
+    "description": "适用于 Blender 5.x、三渲二卡通着色、材质节点与灯光教程",
+    "terms": {
+      "Toon Shading": "卡通着色",
+      "Light Loop": "灯光循环 (Light Loop)",
+      "Light Accumulation": "光照累积 (Light Accumulation)",
+      "Light Evaluation": "光照评估 (Light Evaluation)",
+      "Color Ramp": "颜色渐变 (Color Ramp)",
+      "Rim Light": "边缘光",
+      "Solidify": "实体化 (Solidify)",
+      "Shader Editor": "着色器编辑器",
+      "Principled BSDF": "原理化 BSDF",
+      "Diffuse BSDF": "漫射 BSDF",
+      "Mix Color": "混合颜色",
+      "Normal": "法线",
+      "Roughness": "粗糙度",
+      "Specular": "高光",
+      "Spot Lamp": "聚光灯",
+      "Sun Lamp": "日光灯",
+      "Point Lamp": "点光源",
+      "Area Lamp": "面光源",
+      "World": "世界环境",
+      "EEVEE": "EEVEE",
+      "Cycles": "Cycles",
+      "Grease Pencil": "蜡笔",
+      "Geometry Nodes": "几何节点",
+      "Modifier": "修改器",
+      "Backface Culling": "背面剔除",
+      "Light Space": "灯光空间",
+      "Outline": "描边轮廓"
+    }
+  },
+  "AI 与软件开发": {
+    "description": "适用于大模型、Python、前端/后端开发与 DevOps 教程",
+    "terms": {
+      "Prompt": "提示词",
+      "Token": "Token",
+      "Fine-tuning": "微调",
+      "Embedding": "向量嵌入",
+      "RAG": "检索增强生成 (RAG)",
+      "Agent": "智能体",
+      "Repository": "代码仓库",
+      "Branch": "分支",
+      "Pull Request": "拉取请求 (PR)",
+      "Container": "容器",
+      "Endpoint": "接口端点",
+      "Middleware": "中间件",
+      "Latency": "延迟",
+      "Throughput": "吞吐量"
+    }
+  }
+}

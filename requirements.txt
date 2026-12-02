@@ -1,0 +1,7 @@
+yt-dlp>=2025.1.1
+edge-tts>=7.0.0
+imageio-ffmpeg>=0.5.1
+aiohttp>=3.10.0
+tkinterdnd2>=0.4.0
+pillow>=10.0.0
+pyinstaller>=6.0.0

@@ -1,0 +1,47 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+
+# Local secrets & user runtime configs (keep config.example.json only)
+config.json
+user_glossaries.json
+.env
+.env.*
+
+# Runtime working data & media outputs
+jobs/
+output/
+*.mp4
+*.mkv
+*.mov
+*.webm
+*.m4a
+*.mp3
+*.wav
+*.ass
+*.srt
+*.vtt
+*.json3
+
+# PyInstaller build artifacts (contains >100MB FFmpeg & machine-specific spec)
+build/
+dist/
+*.spec
+
+# Promotional video workspace & generated assets
+promo_video/
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+打包独立EXE.bat
