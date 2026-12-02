@@ -5,7 +5,7 @@
     "preset_name": "DeepSeek",
     "api_base": "https://api.deepseek.com/v1",
     "api_key": "",
-    "model": "deepseek-chat",
+    "model": "deepseek-flash",
     "temperature": 0.3,
     "batch_size": 20,
     "auto_compress_overlong": true,

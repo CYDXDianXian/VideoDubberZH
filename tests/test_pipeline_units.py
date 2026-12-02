@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from app.config import DEFAULT_CONFIG, LLM_PRESETS
 from app.core.ingest import _select_original_audio_format, _select_video_format
 from app.core.muxer import run_mux_video
 from app.core.segmenter import build_semantic_segments, parse_json3_words
@@ -86,6 +87,34 @@ class TestVideoDubberUnits(unittest.TestCase):
         self.assertGreaterEqual(len(cues), 2)
         for i in range(1, len(cues)):
             self.assertGreaterEqual(cues[i].start_ms, cues[i - 1].end_ms)
+
+    def test_llm_presets_and_defaults(self) -> None:
+        trans = DEFAULT_CONFIG["translation"]
+        self.assertEqual(trans["preset_name"], "DeepSeek")
+        self.assertEqual(trans["model"], "deepseek-flash")
+        self.assertEqual(LLM_PRESETS["DeepSeek"]["model"], "deepseek-flash")
+
+        ex_path = Path(__file__).resolve().parent.parent / "config.example.json"
+        ex_cfg = json.loads(ex_path.read_text(encoding="utf-8"))
+        self.assertEqual(ex_cfg["translation"]["preset_name"], "DeepSeek")
+        self.assertEqual(ex_cfg["translation"]["model"], "deepseek-flash")
+
+        legacy_models = {
+            "deepseek-chat",
+            "gemini-2.5-flash",
+            "gpt-4o-mini",
+            "Qwen/Qwen2.5-72B-Instruct",
+            "qwen-plus",
+            "moonshot-v1-32k",
+            "google/gemini-2.5-flash",
+            "qwen2.5:14b",
+        }
+        for name, item in LLM_PRESETS.items():
+            self.assertIn(item.get("provider_type"), ("openai", "gemini"), msg=name)
+            self.assertTrue(str(item.get("api_base", "")).startswith("http"), msg=name)
+            model = str(item.get("model", ""))
+            self.assertTrue(model, msg=name)
+            self.assertNotIn(model, legacy_models, msg=f"{name} still uses legacy model {model}")
 
     def test_end_to_end_tts_ass_nvenc_mux_and_verify(self) -> None:
         """Full end-to-end integration test with real Edge-TTS, two-layer ASS, dual audio & chapters."""

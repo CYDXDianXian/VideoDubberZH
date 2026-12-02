@@ -24,42 +24,42 @@ LLM_PRESETS: dict[str, dict[str, str]] = {
     "DeepSeek": {
         "provider_type": "openai",
         "api_base": "https://api.deepseek.com/v1",
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
     },
     "Google Gemini": {
         "provider_type": "gemini",
         "api_base": "https://generativelanguage.googleapis.com/v1beta",
-        "model": "gemini-2.5-flash",
+        "model": "gemini-3-flash-preview",
     },
     "OpenAI": {
         "provider_type": "openai",
         "api_base": "https://api.openai.com/v1",
-        "model": "gpt-4o-mini",
+        "model": "gpt-5-mini",
     },
     "硅基流动 (SiliconFlow)": {
         "provider_type": "openai",
         "api_base": "https://api.siliconflow.cn/v1",
-        "model": "Qwen/Qwen2.5-72B-Instruct",
+        "model": "Qwen/Qwen3-32B",
     },
     "通义千问 (DashScope)": {
         "provider_type": "openai",
         "api_base": "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        "model": "qwen-plus",
+        "model": "qwen-plus-latest",
     },
     "月之暗面 (Kimi)": {
         "provider_type": "openai",
         "api_base": "https://api.moonshot.cn/v1",
-        "model": "moonshot-v1-32k",
+        "model": "kimi-k2-0905-preview",
     },
     "OpenRouter": {
         "provider_type": "openai",
         "api_base": "https://openrouter.ai/api/v1",
-        "model": "google/gemini-2.5-flash",
+        "model": "google/gemini-3-flash-preview",
     },
     "本地 Ollama": {
         "provider_type": "openai",
         "api_base": "http://localhost:11434/v1",
-        "model": "qwen2.5:14b",
+        "model": "qwen3:14b",
     },
 }
 
@@ -70,7 +70,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "preset_name": "DeepSeek",
         "api_base": "https://api.deepseek.com/v1",
         "api_key": "",
-        "model": "deepseek-chat",
+        "model": "deepseek-flash",
         "temperature": 0.3,
         "batch_size": 20,
         "auto_compress_overlong": True,

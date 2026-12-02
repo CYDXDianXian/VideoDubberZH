@@ -66,7 +66,7 @@ def _call_llm(
     provider_type = str(trans_cfg.get("provider_type") or "openai").lower()
     api_base = str(trans_cfg.get("api_base") or "").rstrip("/")
     api_key = str(trans_cfg.get("api_key") or "").strip()
-    model = str(trans_cfg.get("model") or "deepseek-chat").strip()
+    model = str(trans_cfg.get("model") or "deepseek-flash").strip()
     temperature = float(trans_cfg.get("temperature", 0.3))
 
     if provider_type == "gemini":
@@ -96,14 +96,16 @@ def _call_llm(
     headers = {"Content-Type": "application/json"}
     if api_key:
         headers["Authorization"] = f"Bearer {api_key}"
-    payload = {
+    payload: dict[str, Any] = {
         "model": model,
-        "temperature": temperature,
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
+    model_low = model.lower()
+    if not (model_low.startswith(("gpt-5", "o1", "o3", "o4"))):
+        payload["temperature"] = temperature
     resp = _http_post_json(url, payload, headers, proxy=proxy, timeout=timeout)
     choices = resp.get("choices") or []
     if not choices:
