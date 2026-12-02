@@ -11,6 +11,17 @@ from app.models import JobConfig, STAGE_ORDER
 from app.pipeline import VideoDubbingPipeline
 
 
+def _configure_stdio_utf8() -> None:
+    """Ensure stdout/stderr can output UTF-8 characters (e.g. on cp1252 Windows runners/consoles)."""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        if stream is not None and hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def _run_self_check() -> int:
     print(f"VideoDubberZH v{__version__} - Self Check")
     env = get_environment_summary()
@@ -73,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    _configure_stdio_utf8()
     parser = build_parser()
     args = parser.parse_args(argv)
 

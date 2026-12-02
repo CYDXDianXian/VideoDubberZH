@@ -43,7 +43,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
@@ -52,7 +52,7 @@ jobs:
           sudo apt-get install -y python3-tk xvfb
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: ${{ inputs.python_version || '3.12' }}
           cache: "pip"
@@ -74,7 +74,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $ffmpegBin = python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())"
+          $ffmpegBin = (python -c "import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())").Trim()
           if (-not $ffmpegBin -or -not (Test-Path $ffmpegBin)) {
             throw "Failed to locate imageio-ffmpeg binary: $ffmpegBin"
           }
@@ -125,7 +125,7 @@ jobs:
           if (-not (Test-Path $exePath)) {
             throw "Packaged executable not found at $exePath"
           }
-          $proc = Start-Process -FilePath $exePath -ArgumentList "--self-check" -Wait -PassThru -NoNewWindow
+          $proc = Start-Process -FilePath $exePath -ArgumentList "--self-check" -Wait -PassThru
           if ($proc.ExitCode -ne 0) {
             throw "Packaged executable self-check failed with exit code $($proc.ExitCode)"
           }
@@ -207,7 +207,7 @@ jobs:
           echo "ARCHIVE_PATH=${ARCHIVE_PATH}" >> "$GITHUB_ENV"
 
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: ${{ env.ARCHIVE_NAME }}
           path: ${{ env.ARCHIVE_PATH }}
@@ -222,13 +222,13 @@ jobs:
       contents: write
     steps:
       - name: Download all build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           path: artifacts
           merge-multiple: true
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: artifacts/*
           generate_release_notes: true
