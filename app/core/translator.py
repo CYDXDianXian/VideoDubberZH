@@ -166,8 +166,9 @@ def _apply_glossary_free(text_src: str, glossary: dict[str, str], proxy: str = "
 
 
 def _sanitize_tts_text(text: str) -> str:
-    # Remove parenthetical English glosses like "(Color Ramp)" from spoken TTS so voiceover sounds fluent
-    cleaned = re.sub(r"[（(]\s*[A-Za-z0-9 _\-/.]+\s*[)）]", "", text)
+    # Remove parenthetical English glosses like "(Color Ramp)" from spoken TTS so voiceover sounds fluent,
+    # while keeping numeric parentheticals like "(1)" or "(2026)" intact.
+    cleaned = re.sub(r"[（(]\s*(?=[^)）]*[A-Za-z])[A-Za-z0-9 _\-/.]+\s*[)）]", "", text)
     cleaned = re.sub(r"\s{2,}", " ", cleaned).strip()
     return cleaned or text.strip()
 

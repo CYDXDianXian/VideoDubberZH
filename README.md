@@ -25,7 +25,8 @@
 - **语义完整句重组 + 多引擎语境精翻**：
   - 按标点、停顿与章节边界将碎片字幕重组为完整语义句段，避免机翻断句破碎；
   - 支持 **DeepSeek / Google Gemini / OpenAI / 硅基流动 / 通义千问 / Kimi / OpenRouter / 本地 Ollama** 大模型滑动上下文精翻，内置**领域术语表**（预置 Blender / 3D 渲染、AI 与软件开发、通用技术教程）；
-  - 未配置 API Key 时自动启用**免 Key 免费在线翻译 + 术语保护兜底**。
+  - 支持在主界面和 CLI 一键切换 **AI 大模型精翻** 与 **免费在线机翻**（未配置 API Key 时也可自动兜底）；
+  - **已翻译中文字幕直配**：导入纯中文或中英双语 `.srt`/`.vtt` 字幕时，默认自动识别并跳过翻译（也支持手动强制跳过或强制重译），保留原始时间轴直接配音与压制字幕。
 - **自然无重叠中文配音与采样级对齐**：
   - 内置 Microsoft Edge Neural 多音色（默认云扬男声 `zh-CN-YunyangNeural`，支持界面一键试听）；
   - 单句 SHA-256 增量缓存、超速句 AI 自动精简口语、`atempo` 无变调微调、`48kHz` 采样级无漂移母带拼装（零重叠）及 EBU R128 (`-16 LUFS`) 响度均衡。
@@ -62,10 +63,12 @@
 pip install -r requirements.txt
 ```
 
-> 可选：如需处理完全无自带字幕的本地/在线视频，可额外安装本地语音识别组件（也可直接在 GUI「翻译引擎与设置」页点击按钮一键安装）：
+> 可选：如需从源码运行并处理无自带字幕的本地/在线视频，可额外安装本地语音识别组件（也可直接在 GUI「翻译引擎与设置」页点击按钮一键安装）：
 > ```powershell
 > pip install -r requirements-asr.txt
 > ```
+>
+> **独立打包版（Release / 本地 EXE）说明**：独立版已默认内置 CPU 版 `faster-whisper`（无需本地 Python 或手动 `pip`），首次识别无字幕视频时会自动通过国内镜像（默认 `https://hf-mirror.com`，失败自动回退官方源）下载模型到 `models/whisper/`（也支持直接放入离线模型文件夹）；Windows 独立版如需 GPU 加速，可将 CUDA 12 运行库 DLL 放入程序同级 `cuda_libs/` 目录。
 
 ### 2. 启动桌面图形界面（GUI）
 
@@ -87,6 +90,12 @@ python main.py "https://www.youtube.com/watch?v=0hE2wN2FyS4"
 # 处理本地视频，指定音色、音轨与字幕模式
 python main.py "D:\videos\demo.mp4" --voice zh-CN-YunxiNeural --audio dual --subtitle hard_zh -o output
 
+# 已有翻译好的中文字幕：跳过翻译直接配音（--translate-mode 默认为 auto，也会自动识别跳过）
+python main.py "D:\videos\demo.mp4" --sub "D:\videos\zh.srt" --skip-translate
+
+# 手动切换 AI 大模型精翻或免费机翻
+python main.py "D:\videos\demo.mp4" --engine free
+
 # 翻译完成后暂停，手动编辑 segments_zh.json 后再续跑合成
 python main.py "D:\videos\demo.mp4" --pause-review
 python main.py --resume "jobs\local_demo_xxxxxxxx" --from-stage tts_align
@@ -99,7 +108,7 @@ python main.py --self-check
 
 #### 方式 A：GitHub Actions 跨平台云端打包（推荐）
 
-仓库已内置 [build.yml](.github/workflows/build.yml) 工作流，可一键并行构建 **Windows (`win64`)**、**macOS (`macos-arm64`)** 与 **Linux (`linux-x64`)** 三端独立可执行程序（内置 FFmpeg，无需本地配置 Python 环境）：
+仓库已内置 [build.yml](.github/workflows/build.yml) 工作流，可一键并行构建 **Windows (`win64`)**、**macOS (`macos-arm64`)** 与 **Linux (`linux-x64`)** 三端独立可执行程序（内置 FFmpeg 与 CPU 版 `faster-whisper` 本地语音识别组件，无需本地配置 Python 环境）：
 
 - **自动发布 Release**：推送 `v*` 标签（如 `git tag v1.0.0 && git push origin v1.0.0`），构建并自检通过后会自动在 GitHub **Releases** 页面发布三端压缩包。
 - **手动触发构建**：在 GitHub 仓库 **Actions** -> **Build & Release Cross-Platform Packages** 中点击 **Run workflow**，构建完成后可在 **Artifacts** 下载对应平台压缩包。
@@ -121,7 +130,8 @@ python main.py --self-check
 ├── 启动工具.bat             # Windows 控制台调试启动
 ├── config.example.json     # 配置文件模板
 ├── requirements.txt        # 基础运行依赖
-├── requirements-asr.txt    # 可选本地 Whisper 语音识别依赖
+├── requirements-asr.txt    # 源码模式本地 Whisper GPU 依赖
+├── requirements-asr-cpu.txt # 独立打包内置 CPU 版 Whisper 依赖
 ├── assets/                 # 应用图标 (.ico / .png)
 ├── presets/                # 内置专业领域术语表 (glossaries.json)
 ├── app/

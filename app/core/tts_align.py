@@ -329,6 +329,7 @@ def run_tts_and_align(
     log: LogFn,
     progress: ProgressFn,
     cancel_check: Callable[[], bool],
+    allow_llm_compress: bool = True,
 ) -> tuple[list[Segment], dict[str, Any]]:
     """Stage 4: Synthesize Chinese dub with Edge-TTS, align without overlap, and assemble 48kHz master."""
     if not segments:
@@ -378,7 +379,7 @@ def run_tts_and_align(
             overlong_ratios[seg.id] = needed_ratio
 
     # Optional automatic LLM compression pass for overlong sentences
-    if overlong_segs and cfg.auto_compress_overlong and can_use_llm(trans_cfg):
+    if overlong_segs and cfg.auto_compress_overlong and allow_llm_compress and can_use_llm(trans_cfg):
         progress(0.50, f"检测到 {len(overlong_segs)} 句语速超限，自动调用 AI 精简口语...")
         updated = compress_segments_with_llm(
             segments=overlong_segs,
@@ -417,6 +418,8 @@ def run_tts_and_align(
                 ]
                 raw_info[seg.id] = (dur_ms, lead_ms, shifted_words)
                 seg.raw_tts_ms = dur_ms
+    elif overlong_segs and cfg.auto_compress_overlong and not allow_llm_compress:
+        log("[TTS] 跳过翻译模式下已保留原始中文字幕文案（不调用 AI 改写），超速句将仅通过音频变速平滑对齐。")
 
     # Compute exact zero-overlap timeline & assemble 48kHz master WAV
     total_ms = max(state.duration_ms, segments[-1].end_ms + 1000)

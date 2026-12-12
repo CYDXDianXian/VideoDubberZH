@@ -13,10 +13,12 @@
     "fallback_free_if_no_key": true
   },
   "network": {
-    "proxy": ""
+    "proxy": "",
+    "hf_endpoint": "https://hf-mirror.com"
   },
   "defaults": {
     "output_dir": "output",
+    "translate_mode": "auto",
     "run_mode": "auto",
     "voice": "zh-CN-YunyangNeural",
     "voice_rate": "+0%",

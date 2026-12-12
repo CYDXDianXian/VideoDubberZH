@@ -9,6 +9,7 @@ from tkinter import filedialog, messagebox, ttk
 
 from app import __version__
 from app.config import AppConfigManager, VOICES
+from app.core.segmenter import detect_subtitle_language
 from app.core.tts_align import preview_voice_to_file
 from app.env import get_resource_root
 from app.gui.tab_editor import SubtitleEditorTab
@@ -33,6 +34,12 @@ ENCODER_MODES = [
     ("auto", "自动（优先 RTX NVENC GPU 硬件加速）"),
     ("nvenc", "强制 NVIDIA NVENC GPU 编码"),
     ("libx264", "CPU libx264 高质量压制 (CRF 18)"),
+]
+
+TRANSLATE_MODES = [
+    ("auto", "自动识别（中文字幕自动跳过翻译）"),
+    ("skip", "已是中文字幕（跳过翻译直接配音）"),
+    ("translate", "始终翻译（强制调用翻译引擎）"),
 ]
 
 
@@ -107,6 +114,7 @@ class VideoDubberApp:
             cfg_mgr=self.cfg_mgr,
             on_glossaries_changed=self._reload_glossary_choices,
             log_fn=self.append_log,
+            on_settings_saved=self._on_settings_saved,
         )
         self.notebook.add(self.tab_settings, text="  翻译引擎与设置  ")
 
@@ -169,19 +177,52 @@ class VideoDubberApp:
         self.glossary_cb = ttk.Combobox(opt_frame, textvariable=self.glossary_var, state="readonly")
         self.glossary_cb.grid(row=0, column=3, sticky="ew", padx=6, pady=3)
 
-        # Row 1: Voice & Rate/MaxSpeed
-        ttk.Label(opt_frame, text="中文配音音色:").grid(row=1, column=0, sticky="w", pady=3)
+        # Row 1: Translation Engine Switch & Subtitle Translate Mode
+        ttk.Label(opt_frame, text="翻译引擎:").grid(row=1, column=0, sticky="w", pady=3)
+        eng_row = ttk.Frame(opt_frame)
+        eng_row.grid(row=1, column=1, sticky="w", padx=6, pady=3)
+        self.engine_var = tk.StringVar(value="llm")
+        self.engine_llm_rb = ttk.Radiobutton(
+            eng_row,
+            text="AI 大模型精翻",
+            variable=self.engine_var,
+            value="llm",
+            command=self._on_engine_switched,
+        )
+        self.engine_llm_rb.pack(side="left", padx=(0, 10))
+        self.engine_free_rb = ttk.Radiobutton(
+            eng_row,
+            text="免费机翻",
+            variable=self.engine_var,
+            value="free",
+            command=self._on_engine_switched,
+        )
+        self.engine_free_rb.pack(side="left")
+
+        ttk.Label(opt_frame, text="字幕翻译模式:").grid(row=1, column=2, sticky="w", pady=3)
+        self.translate_mode_var = tk.StringVar()
+        self.translate_mode_cb = ttk.Combobox(
+            opt_frame,
+            textvariable=self.translate_mode_var,
+            values=[lbl for _, lbl in TRANSLATE_MODES],
+            state="readonly",
+        )
+        self.translate_mode_cb.grid(row=1, column=3, sticky="ew", padx=6, pady=3)
+        self.translate_mode_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_translate_mode_changed())
+
+        # Row 2: Voice & Rate/MaxSpeed
+        ttk.Label(opt_frame, text="中文配音音色:").grid(row=2, column=0, sticky="w", pady=3)
         v_row = ttk.Frame(opt_frame)
-        v_row.grid(row=1, column=1, sticky="ew", padx=6, pady=3)
+        v_row.grid(row=2, column=1, sticky="ew", padx=6, pady=3)
         self.voice_var = tk.StringVar()
         self.voice_labels = [f"{label} [{vid}]" for vid, label in VOICES]
         self.voice_cb = ttk.Combobox(v_row, textvariable=self.voice_var, values=self.voice_labels, state="readonly")
         self.voice_cb.pack(side="left", fill="x", expand=True)
         ttk.Button(v_row, text="试听", width=6, command=self._preview_voice).pack(side="left", padx=(4, 0))
 
-        ttk.Label(opt_frame, text="语速 / 倍速上限:").grid(row=1, column=2, sticky="w", pady=3)
+        ttk.Label(opt_frame, text="语速 / 倍速上限:").grid(row=2, column=2, sticky="w", pady=3)
         spd_row = ttk.Frame(opt_frame)
-        spd_row.grid(row=1, column=3, sticky="ew", padx=6, pady=3)
+        spd_row.grid(row=2, column=3, sticky="ew", padx=6, pady=3)
         self.rate_var = tk.StringVar(value="+0%")
         ttk.Combobox(spd_row, textvariable=self.rate_var, values=["-10%", "-5%", "+0%", "+5%", "+10%"], width=7, state="readonly").pack(side="left")
         ttk.Label(spd_row, text="  最大倍速:").pack(side="left")
@@ -190,29 +231,29 @@ class VideoDubberApp:
         self.auto_compress_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(spd_row, text="AI精简超速句", variable=self.auto_compress_var).pack(side="left")
 
-        # Row 2: Subtitle mode & Audio mode
-        ttk.Label(opt_frame, text="字幕呈现方式:").grid(row=2, column=0, sticky="w", pady=3)
+        # Row 3: Subtitle mode & Audio mode
+        ttk.Label(opt_frame, text="字幕呈现方式:").grid(row=3, column=0, sticky="w", pady=3)
         self.sub_mode_var = tk.StringVar()
         ttk.Combobox(
             opt_frame,
             textvariable=self.sub_mode_var,
             values=[lbl for _, lbl in SUBTITLE_MODES],
             state="readonly",
-        ).grid(row=2, column=1, sticky="ew", padx=6, pady=3)
+        ).grid(row=3, column=1, sticky="ew", padx=6, pady=3)
 
-        ttk.Label(opt_frame, text="视频音轨封装:").grid(row=2, column=2, sticky="w", pady=3)
+        ttk.Label(opt_frame, text="视频音轨封装:").grid(row=3, column=2, sticky="w", pady=3)
         self.audio_mode_var = tk.StringVar()
         ttk.Combobox(
             opt_frame,
             textvariable=self.audio_mode_var,
             values=[lbl for _, lbl in AUDIO_MODES],
             state="readonly",
-        ).grid(row=2, column=3, sticky="ew", padx=6, pady=3)
+        ).grid(row=3, column=3, sticky="ew", padx=6, pady=3)
 
-        # Row 3: Video height & Encoder
-        ttk.Label(opt_frame, text="画质 / 编码器:").grid(row=3, column=0, sticky="w", pady=3)
+        # Row 4: Video height & Encoder
+        ttk.Label(opt_frame, text="画质 / 编码器:").grid(row=4, column=0, sticky="w", pady=3)
         vid_row = ttk.Frame(opt_frame)
-        vid_row.grid(row=3, column=1, sticky="ew", padx=6, pady=3)
+        vid_row.grid(row=4, column=1, sticky="ew", padx=6, pady=3)
         self.height_var = tk.StringVar(value="1080p")
         ttk.Combobox(vid_row, textvariable=self.height_var, values=["1080p", "720p", "1440p", "最高原画"], width=9, state="readonly").pack(side="left")
         self.encoder_var = tk.StringVar()
@@ -223,9 +264,9 @@ class VideoDubberApp:
             state="readonly",
         ).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
-        ttk.Label(opt_frame, text="字号 / 底部边距 / ASR:").grid(row=3, column=2, sticky="w", pady=3)
+        ttk.Label(opt_frame, text="字号 / 底部边距 / ASR:").grid(row=4, column=2, sticky="w", pady=3)
         misc_row = ttk.Frame(opt_frame)
-        misc_row.grid(row=3, column=3, sticky="ew", padx=6, pady=3)
+        misc_row.grid(row=4, column=3, sticky="ew", padx=6, pady=3)
         self.font_size_var = tk.IntVar(value=48)
         ttk.Spinbox(misc_row, from_=28, to=72, textvariable=self.font_size_var, width=4).pack(side="left")
         ttk.Label(misc_row, text="px  边距:").pack(side="left")
@@ -284,8 +325,14 @@ class VideoDubberApp:
 
     def _load_defaults(self) -> None:
         d = self.app_cfg.get("defaults") or {}
+        t = self.app_cfg.get("translation") or {}
         self.out_dir_var.set(str(self.cfg_mgr.resolve_output_dir(str(d.get("output_dir") or "output"))))
         self.run_mode_var.set(str(d.get("run_mode") or "auto"))
+        eng = str(t.get("engine") or "llm").strip().lower()
+        self.engine_var.set("free" if eng == "free" else "llm")
+        t_mode_key = str(d.get("translate_mode") or "auto").strip().lower()
+        self.translate_mode_var.set(dict(TRANSLATE_MODES).get(t_mode_key, TRANSLATE_MODES[0][1]))
+        self._on_translate_mode_changed()
 
         self._reload_glossary_choices()
         g_name = str(d.get("glossary_name") or "Blender / 3D 渲染")
@@ -321,12 +368,58 @@ class VideoDubberApp:
         ]
         self.history_cb["values"] = labels
 
+    def _on_engine_switched(self) -> None:
+        eng = "free" if self.engine_var.get() == "free" else "llm"
+        self.tab_settings.set_engine(eng)
+        cfg = self.cfg_mgr.load_config()
+        cfg.setdefault("translation", {})["engine"] = eng
+        self.cfg_mgr.save_config(cfg)
+        self.app_cfg = cfg
+        label = "AI 大模型精翻" if eng == "llm" else "免费在线机翻"
+        self.append_log(f"[Settings] 已切换翻译引擎为: {label}")
+
+    def _on_settings_saved(self, cfg: dict[str, object]) -> None:
+        self.app_cfg = cfg
+        trans = cfg.get("translation")
+        eng = str(trans.get("engine") or "llm").strip().lower() if isinstance(trans, dict) else "llm"
+        self.engine_var.set("free" if eng == "free" else "llm")
+
+    def _on_translate_mode_changed(self) -> None:
+        t_rev = {lbl: k for k, lbl in TRANSLATE_MODES}
+        mode = t_rev.get(self.translate_mode_var.get(), "auto")
+        if mode == "skip":
+            self.engine_llm_rb.configure(state="disabled")
+            self.engine_free_rb.configure(state="disabled")
+            self.glossary_cb.configure(state="disabled")
+        else:
+            self.engine_llm_rb.configure(state="normal")
+            self.engine_free_rb.configure(state="normal")
+            self.glossary_cb.configure(state="readonly")
+
+    def _inspect_external_subtitle(self, path_str: str) -> None:
+        if not path_str:
+            return
+        try:
+            det = detect_subtitle_language(Path(path_str))
+        except Exception as exc:
+            self.append_log(f"[Subtitle] 外挂字幕预检跳过: {exc}")
+            return
+        if det.is_chinese:
+            self.append_log(f"[Subtitle] {det.reason}；若「字幕翻译模式」为自动或跳过，将直接跳过翻译并配音。")
+            if not self.running:
+                self.status_var.set("已识别中文字幕（自动跳过翻译）")
+        elif det.kind == "non_zh":
+            self.append_log(f"[Subtitle] {det.reason}。")
+            if not self.running:
+                self.status_var.set("已载入外挂字幕（需翻译）")
+
     def _on_drop_file(self, event: object) -> None:
         data = str(getattr(event, "data", "") or "").strip()
         if data.startswith("{") and data.endswith("}"):
             data = data[1:-1]
         if data.lower().endswith((".srt", ".vtt", ".json3")):
             self.ext_sub_var.set(data)
+            self._inspect_external_subtitle(data)
         else:
             self.input_var.set(data)
 
@@ -345,6 +438,7 @@ class VideoDubberApp:
         )
         if p:
             self.ext_sub_var.set(p)
+            self._inspect_external_subtitle(p)
 
     def _browse_out_dir(self) -> None:
         d = filedialog.askdirectory(title="选择成品输出目录")
@@ -383,12 +477,15 @@ class VideoDubberApp:
         sub_rev = {lbl: k for k, lbl in SUBTITLE_MODES}
         aud_rev = {lbl: k for k, lbl in AUDIO_MODES}
         enc_rev = {lbl: k for k, lbl in ENCODER_MODES}
+        t_mode_rev = {lbl: k for k, lbl in TRANSLATE_MODES}
         h_map = {"1080p": 1080, "720p": 720, "1440p": 1440, "最高原画": 0}
 
         return JobConfig(
             input_source=self.input_var.get().strip(),
             output_dir=self.out_dir_var.get().strip() or "output",
             external_subtitle=self.ext_sub_var.get().strip(),
+            translate_mode=t_mode_rev.get(self.translate_mode_var.get(), "auto"),
+            translation_engine=self.engine_var.get(),
             run_mode=self.run_mode_var.get(),
             voice=self._selected_voice_id(),
             voice_rate=self.rate_var.get(),

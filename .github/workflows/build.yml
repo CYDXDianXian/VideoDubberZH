@@ -61,14 +61,15 @@ jobs:
         run: |
           python -m pip install --upgrade pip
           pip install -r requirements.txt
+          pip install -r requirements-asr-cpu.txt
 
       - name: Run pre-build self-check (Windows / macOS)
         if: runner.os != 'Linux'
-        run: python main.py --self-check
+        run: python main.py --self-check --require-whisper
 
       - name: Run pre-build self-check (Linux)
         if: runner.os == 'Linux'
-        run: xvfb-run -a python main.py --self-check
+        run: xvfb-run -a python main.py --self-check --require-whisper
 
       - name: Build standalone package (Windows)
         if: runner.os == 'Windows'
@@ -91,6 +92,12 @@ jobs:
             --collect-all tkinterdnd2 `
             --collect-all edge_tts `
             --collect-all yt_dlp `
+            --collect-all faster_whisper `
+            --collect-all ctranslate2 `
+            --collect-all onnxruntime `
+            --collect-all tokenizers `
+            --collect-all av `
+            --collect-all huggingface_hub `
             main.py
 
       - name: Build standalone package (macOS / Linux)
@@ -115,6 +122,12 @@ jobs:
             --collect-all tkinterdnd2 \
             --collect-all edge_tts \
             --collect-all yt_dlp \
+            --collect-all faster_whisper \
+            --collect-all ctranslate2 \
+            --collect-all onnxruntime \
+            --collect-all tokenizers \
+            --collect-all av \
+            --collect-all huggingface_hub \
             main.py
 
       - name: Verify packaged executable (Windows)
@@ -125,7 +138,7 @@ jobs:
           if (-not (Test-Path $exePath)) {
             throw "Packaged executable not found at $exePath"
           }
-          $proc = Start-Process -FilePath $exePath -ArgumentList "--self-check" -Wait -PassThru
+          $proc = Start-Process -FilePath $exePath -ArgumentList @("--self-check", "--require-whisper") -Wait -PassThru
           if ($proc.ExitCode -ne 0) {
             throw "Packaged executable self-check failed with exit code $($proc.ExitCode)"
           }
@@ -134,13 +147,13 @@ jobs:
         if: runner.os == 'macOS'
         shell: bash
         run: |
-          ./dist/VideoDubberZH.app/Contents/MacOS/VideoDubberZH --self-check
+          ./dist/VideoDubberZH.app/Contents/MacOS/VideoDubberZH --self-check --require-whisper
 
       - name: Verify packaged executable (Linux)
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          xvfb-run -a ./dist/VideoDubberZH/VideoDubberZH --self-check
+          xvfb-run -a ./dist/VideoDubberZH/VideoDubberZH --self-check --require-whisper
 
       - name: Prepare release archive (Windows)
         if: runner.os == 'Windows'

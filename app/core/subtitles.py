@@ -81,6 +81,8 @@ def build_subtitle_cues(segments: list[Segment], max_width: float = 24.0) -> lis
     for seg in segments:
         zh = (seg.sub_text or seg.tts_text or seg.text_src).strip()
         en = seg.text_src.strip()
+        if en == zh:
+            en = ""
         if not zh:
             continue
 
@@ -146,7 +148,7 @@ def write_srt(cues: list[SubtitleCue], out_srt: Path, bilingual: bool = False) -
     for idx, c in enumerate(cues, start=1):
         lines.append(str(idx))
         lines.append(f"{_fmt_srt_time(c.start_ms)} --> {_fmt_srt_time(c.end_ms)}")
-        if bilingual and c.en_text:
+        if bilingual and c.en_text and c.en_text.strip() != c.zh_text.strip():
             lines.append(c.zh_text)
             lines.append(c.en_text)
         else:
@@ -195,7 +197,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         zh_esc = _escape_ass(c.zh_text)
         events.append(f"Dialogue: 0,{st},{et},BoxZh,,0,0,0,,{zh_esc}")
         events.append(f"Dialogue: 1,{st},{et},TextZh,,0,0,0,,{zh_esc}")
-        if bilingual and c.en_text:
+        if bilingual and c.en_text and c.en_text.strip() != c.zh_text.strip():
             en_esc = _escape_ass(c.en_text)
             events.append(f"Dialogue: 0,{st},{et},BoxEn,,0,0,0,,{en_esc}")
             events.append(f"Dialogue: 1,{st},{et},TextEn,,0,0,0,,{en_esc}")
@@ -216,6 +218,10 @@ def run_build_subtitles(
     progress(0.25, "正在按词级时间轴排版切分字幕...")
     bilingual = cfg.subtitle_mode == "hard_bilingual"
     cues = build_subtitle_cues(segments, max_width=24.0)
+    has_distinct_en = any(c.en_text and c.en_text.strip() != c.zh_text.strip() for c in cues)
+    effective_bilingual = bilingual and has_distinct_en
+    if bilingual and not has_distinct_en:
+        log("[Subtitles] 当前字幕无独立英文原文行，已自动按纯中文字幕排版渲染。")
 
     ass_path = job_dir / "subtitles_zh.ass"
     write_two_layer_ass(
@@ -224,15 +230,15 @@ def run_build_subtitles(
         font_name=cfg.font_name,
         font_size=cfg.font_size,
         margin_v=cfg.margin_v,
-        bilingual=bilingual,
+        bilingual=effective_bilingual,
     )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     srt_name = f"{state.safe_stem}_中文配音字幕.srt"
     out_srt = output_dir / srt_name
-    write_srt(cues, out_srt, bilingual=bilingual)
+    write_srt(cues, out_srt, bilingual=effective_bilingual)
     # Also keep a copy inside job_dir for soft-sub muxing with ASCII relative path
-    write_srt(cues, job_dir / "subtitles_zh.srt", bilingual=bilingual)
+    write_srt(cues, job_dir / "subtitles_zh.srt", bilingual=effective_bilingual)
 
     state.output_srt = str(out_srt)
     log(f"[Subtitles] 生成 {len(cues)} 条字幕 -> ASS: {ass_path.name} | 独立 SRT: {out_srt.name}")

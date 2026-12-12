@@ -3,9 +3,11 @@ from __future__ import annotations
 import html
 import json
 import re
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from app.core.translator import _sanitize_tts_text
 from app.models import Chapter, JobState, Segment, WordTiming
 
 LogFn = Callable[[str], None]
@@ -26,6 +28,31 @@ SOFT_BREAK_WORDS = {
     "basically",
     "actually",
 }
+
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+KANA_RE = re.compile(r"[\u3040-\u30ff\u31f0-\u31ff]")
+HANGUL_RE = re.compile(r"[\uac00-\ud7af\u1100-\u11ff]")
+LATIN_RE = re.compile(r"[A-Za-z]")
+CJK_SPACE_RE = re.compile(r"(?<=[\u4e00-\u9fff，。！？；：、])\s+(?=[\u4e00-\u9fff，。！？；：、])")
+
+
+@dataclass
+class RawCue:
+    start_ms: int
+    end_ms: int
+    lines: list[str]
+
+
+@dataclass
+class SubtitleDetectionResult:
+    kind: str  # "zh" | "bilingual_zh" | "non_zh" | "empty"
+    is_chinese: bool
+    zh_cue_ratio: float
+    bilingual_cue_ratio: float
+    cjk_chars: int
+    kana_hangul_chars: int
+    total_cues: int
+    reason: str
 
 
 def _clean_token(text: str) -> str:
@@ -106,15 +133,16 @@ def _parse_ts_ms(ts: str) -> int:
     return int(round((h * 3600 + m * 60 + s) * 1000))
 
 
-def parse_srt_or_vtt_words(path: Path) -> list[WordTiming]:
-    content = path.read_text(encoding="utf-8", errors="replace")
+def parse_srt_or_vtt_cues(path: Path) -> list[RawCue]:
+    """Parse SRT/VTT cue blocks while preserving original timestamps and multi-line structure."""
+    content = path.read_text(encoding="utf-8-sig", errors="replace")
     blocks = re.split(r"\r?\n\s*\r?\n", content)
-    words: list[WordTiming] = []
+    cues: list[RawCue] = []
     ts_re = re.compile(
         r"(\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}|\d{1,2}:\d{2}[.,]\d{1,3})\s*-->\s*(\d{1,2}:\d{2}:\d{2}[.,]\d{1,3}|\d{1,2}:\d{2}[.,]\d{1,3})"
     )
 
-    last_line_text = ""
+    last_single_text = ""
     for blk in blocks:
         lines = [ln.strip() for ln in blk.splitlines() if ln.strip()]
         if not lines:
@@ -132,23 +160,166 @@ def parse_srt_or_vtt_words(path: Path) -> list[WordTiming]:
         start_ms = _parse_ts_ms(m.group(1))
         end_ms = max(start_ms + 200, _parse_ts_ms(m.group(2)))
         text_lines = [_clean_token(ln) for ln in lines[ts_idx + 1 :]]
-        text = " ".join(t for t in text_lines if t).strip()
+        text_lines = [t for t in text_lines if t]
+        if not text_lines:
+            continue
+
+        # Handle YouTube VTT rolling duplication where a single-line cue starts with previous line
+        if len(text_lines) == 1:
+            txt = text_lines[0]
+            if last_single_text and txt.startswith(last_single_text) and len(txt) > len(last_single_text):
+                txt = txt[len(last_single_text) :].strip()
+                if not txt:
+                    continue
+                text_lines = [txt]
+            last_single_text = text_lines[0]
+        else:
+            last_single_text = ""
+
+        cues.append(RawCue(start_ms=start_ms, end_ms=end_ms, lines=text_lines))
+    return cues
+
+
+def parse_srt_or_vtt_words(path: Path) -> list[WordTiming]:
+    words: list[WordTiming] = []
+    for cue in parse_srt_or_vtt_cues(path):
+        text = " ".join(cue.lines).strip()
         if not text:
             continue
-        # Handle YouTube VTT rolling duplication where new cue starts with previous line
-        if last_line_text and text.startswith(last_line_text) and len(text) > len(last_line_text):
-            text = text[len(last_line_text) :].strip()
-        last_line_text = text
-
         tokens = [tok for tok in text.split(" ") if tok]
         if not tokens:
             continue
-        step = max(40, (end_ms - start_ms) // len(tokens))
+        step = max(40, (cue.end_ms - cue.start_ms) // len(tokens))
         for i, tok in enumerate(tokens):
-            ws = start_ms + i * step
-            we = end_ms if i == len(tokens) - 1 else min(end_ms, ws + step)
+            ws = cue.start_ms + i * step
+            we = cue.end_ms if i == len(tokens) - 1 else min(cue.end_ms, ws + step)
             words.append(WordTiming(word=tok, start_ms=ws, end_ms=max(ws + 40, we)))
     return words
+
+
+def _classify_line(line: str) -> str:
+    cjk = len(CJK_RE.findall(line))
+    kana = len(KANA_RE.findall(line))
+    hangul = len(HANGUL_RE.findall(line))
+    latin = len(LATIN_RE.findall(line))
+    if kana > 0 and kana >= cjk * 0.25:
+        return "ja"
+    if hangul >= 2:
+        return "ko"
+    if cjk >= 2 or (cjk >= 1 and latin == 0):
+        return "zh"
+    if latin >= 2 and cjk == 0:
+        return "en"
+    return "other"
+
+
+def detect_subtitle_language(caption_path: Path, sample_limit: int = 80) -> SubtitleDetectionResult:
+    """Detect whether a subtitle file is already Chinese (pure or bilingual zh+en) without external deps."""
+    if not caption_path.is_file():
+        return SubtitleDetectionResult("empty", False, 0.0, 0.0, 0, 0, 0, "字幕文件不存在")
+
+    name_low = caption_path.name.lower()
+    if name_low.endswith((".srt", ".vtt")):
+        cues = parse_srt_or_vtt_cues(caption_path)[:sample_limit]
+    else:
+        words = load_words_from_caption(caption_path)
+        cues = []
+        chunk_size = 12
+        for i in range(0, len(words), chunk_size):
+            grp = words[i : i + chunk_size]
+            if not grp:
+                continue
+            txt = " ".join(w.word for w in grp).strip()
+            if txt:
+                cues.append(RawCue(start_ms=grp[0].start_ms, end_ms=grp[-1].end_ms, lines=[txt]))
+            if len(cues) >= sample_limit:
+                break
+
+    if not cues:
+        return SubtitleDetectionResult("empty", False, 0.0, 0.0, 0, 0, 0, "未解析到有效字幕条")
+
+    total_cjk = 0
+    total_kana = 0
+    total_hangul = 0
+    zh_cues = 0
+    bilingual_cues = 0
+
+    for cue in cues:
+        joined = " ".join(cue.lines)
+        cue_cjk = len(CJK_RE.findall(joined))
+        total_cjk += cue_cjk
+        total_kana += len(KANA_RE.findall(joined))
+        total_hangul += len(HANGUL_RE.findall(joined))
+
+        line_types = [_classify_line(ln) for ln in cue.lines]
+        has_zh = "zh" in line_types or cue_cjk >= 2
+        has_en = "en" in line_types
+        if has_zh:
+            zh_cues += 1
+        if len(cue.lines) >= 2 and "zh" in line_types and has_en:
+            bilingual_cues += 1
+
+    total_cues = len(cues)
+    zh_ratio = zh_cues / total_cues
+    bi_ratio = bilingual_cues / total_cues
+    kana_hangul = total_kana + total_hangul
+
+    if total_kana >= 5 and total_kana / max(1, total_cjk + total_kana) >= 0.08:
+        return SubtitleDetectionResult(
+            "non_zh",
+            False,
+            zh_ratio,
+            bi_ratio,
+            total_cjk,
+            kana_hangul,
+            total_cues,
+            f"检测到日文假名 ({total_kana} 字)，按非中文字幕处理",
+        )
+    if total_hangul >= 5 and total_hangul / max(1, total_cjk + total_hangul) >= 0.08:
+        return SubtitleDetectionResult(
+            "non_zh",
+            False,
+            zh_ratio,
+            bi_ratio,
+            total_cjk,
+            kana_hangul,
+            total_cues,
+            f"检测到韩文字符 ({total_hangul} 字)，按非中文字幕处理",
+        )
+
+    if bi_ratio >= 0.40 and total_cjk >= 8:
+        return SubtitleDetectionResult(
+            "bilingual_zh",
+            True,
+            zh_ratio,
+            bi_ratio,
+            total_cjk,
+            kana_hangul,
+            total_cues,
+            f"检测到中英双语字幕 (双语条占比 {bi_ratio:.0%}, 汉字 {total_cjk})",
+        )
+    if zh_ratio >= 0.55 and (total_cjk >= 8 or total_cues <= 3):
+        return SubtitleDetectionResult(
+            "zh",
+            True,
+            zh_ratio,
+            bi_ratio,
+            total_cjk,
+            kana_hangul,
+            total_cues,
+            f"检测到中文字幕 (中文条占比 {zh_ratio:.0%}, 汉字 {total_cjk})",
+        )
+
+    return SubtitleDetectionResult(
+        "non_zh",
+        False,
+        zh_ratio,
+        bi_ratio,
+        total_cjk,
+        kana_hangul,
+        total_cues,
+        f"检测到外语字幕 (中文条占比 {zh_ratio:.0%})",
+    )
 
 
 def load_words_from_caption(caption_path: Path) -> list[WordTiming]:
@@ -170,7 +341,68 @@ def _chapter_for_ms(ms: int, chapters: list[Chapter]) -> str:
 def _join_words(words: list[WordTiming]) -> str:
     text = " ".join(w.word for w in words)
     text = re.sub(r"\s+([,.!?;:])", r"\1", text)
+    text = CJK_SPACE_RE.sub("", text)
     return text.strip()
+
+
+def _join_zh_lines(lines: list[str]) -> str:
+    text = " ".join(ln.strip() for ln in lines if ln.strip())
+    return CJK_SPACE_RE.sub("", text).strip()
+
+
+def build_segments_from_cues(
+    cues: list[RawCue],
+    chapters: list[Chapter],
+    duration_ms: int,
+    is_bilingual: bool = False,
+    min_gap_ms: int = 80,
+) -> list[Segment]:
+    """Build segments 1:1 from SRT/VTT cues, preserving original timestamps for pre-translated Chinese."""
+    if not cues:
+        return []
+
+    ordered = sorted(cues, key=lambda c: (c.start_ms, c.end_ms))
+    total_ms = max(duration_ms, ordered[-1].end_ms + 500)
+    segments: list[Segment] = []
+
+    for idx, cue in enumerate(ordered, start=1):
+        s_ms = max(0, cue.start_ms)
+        e_ms = max(s_ms + 250, cue.end_ms)
+        if idx < len(ordered):
+            next_start = ordered[idx].start_ms
+            slot_ms = max(500, next_start - s_ms - min_gap_ms)
+        else:
+            slot_ms = max(800, total_ms - s_ms - min_gap_ms)
+
+        line_types = [_classify_line(ln) for ln in cue.lines]
+        has_bi = is_bilingual or ("zh" in line_types and "en" in line_types)
+        if has_bi and len(cue.lines) >= 2:
+            zh_lines = [ln for ln, lt in zip(cue.lines, line_types) if lt != "en"]
+            en_lines = [ln for ln, lt in zip(cue.lines, line_types) if lt == "en"]
+            if zh_lines:
+                sub_text = _join_zh_lines(zh_lines)
+                en_text = " ".join(en_lines).strip()
+            else:
+                sub_text = _join_zh_lines(cue.lines)
+                en_text = ""
+        else:
+            sub_text = _join_zh_lines(cue.lines)
+            en_text = ""
+
+        tts_text = _sanitize_tts_text(sub_text)
+        segments.append(
+            Segment(
+                id=idx,
+                chapter=_chapter_for_ms(s_ms, chapters),
+                start_ms=s_ms,
+                end_ms=e_ms,
+                slot_ms=slot_ms,
+                text_src=en_text,
+                tts_text=tts_text,
+                sub_text=sub_text,
+            )
+        )
+    return segments
 
 
 def build_semantic_segments(
@@ -291,29 +523,50 @@ def run_segmenter(
     meta: dict[str, object],
     log: LogFn,
     progress: ProgressFn,
+    preserve_cues: bool = False,
+    is_bilingual: bool = False,
 ) -> list[Segment]:
     caption_str = str(meta.get("caption_path") or "")
     if not caption_str or not Path(caption_str).is_file():
         raise FileNotFoundError("未找到原文字幕文件，无法进行分句重组。")
 
     caption_path = Path(caption_str)
-    progress(0.2, f"解析字幕词级时间戳: {caption_path.name}")
-    words = load_words_from_caption(caption_path)
-    if not words:
-        raise ValueError(f"字幕文件 {caption_path.name} 未解析到有效文本内容。")
+    if preserve_cues and caption_path.suffix.lower() in (".srt", ".vtt"):
+        progress(0.2, f"解析中文字幕时间轴: {caption_path.name}")
+        cues = parse_srt_or_vtt_cues(caption_path)
+        if not cues:
+            raise ValueError(f"字幕文件 {caption_path.name} 未解析到有效文本内容。")
+        progress(0.65, "按原始字幕时间轴构建配音句段...")
+        segments = build_segments_from_cues(
+            cues=cues,
+            chapters=state.chapters,
+            duration_ms=state.duration_ms,
+            is_bilingual=is_bilingual,
+        )
+        log(f"[Segment] 已保留原始字幕时间轴 -> 共 {len(segments)} 条句段（不做英文重分句）。")
+    else:
+        progress(0.2, f"解析字幕词级时间戳: {caption_path.name}")
+        words = load_words_from_caption(caption_path)
+        if not words:
+            raise ValueError(f"字幕文件 {caption_path.name} 未解析到有效文本内容。")
 
-    progress(0.65, "按语义与停顿重组完整句段...")
-    segments = build_semantic_segments(
-        words=words,
-        chapters=state.chapters,
-        duration_ms=state.duration_ms,
-    )
+        progress(0.65, "按语义与停顿重组完整句段...")
+        segments = build_semantic_segments(
+            words=words,
+            chapters=state.chapters,
+            duration_ms=state.duration_ms,
+        )
+        if preserve_cues:
+            for seg in segments:
+                seg.sub_text = seg.text_src
+                seg.tts_text = _sanitize_tts_text(seg.text_src)
+                seg.text_src = ""
+        log(f"[Segment] 解析 {len(words)} 个词元 -> 重组为 {len(segments)} 条语义完整句段。")
 
     out_path = job_dir / "segments_source.json"
     out_path.write_text(
         json.dumps([s.to_dict() for s in segments], ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    log(f"[Segment] 解析 {len(words)} 个词元 -> 重组为 {len(segments)} 条语义完整句段。")
     progress(1.0, f"分句完成 ({len(segments)} 句)")
     return segments

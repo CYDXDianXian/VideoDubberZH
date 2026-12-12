@@ -127,6 +127,8 @@ class JobConfig:
     input_source: str = ""
     output_dir: str = "output"
     external_subtitle: str = ""
+    translate_mode: str = "auto"  # "auto" | "skip" | "translate"
+    translation_engine: str = ""  # "" (follow config.json) | "llm" | "free"
     run_mode: str = "auto"  # "auto" | "pause_review"
     voice: str = "zh-CN-YunyangNeural"
     voice_rate: str = "+0%"
@@ -166,6 +168,10 @@ class JobState:
     height: int = 1080
     source_lang: str = "en"
     caption_source: str = ""  # "manual" | "auto" | "external" | "embedded" | "whisper"
+    external_subtitle_sig: str = ""
+    translate_mode_used: str = ""
+    translation_engine_used: str = ""
+    translation_skipped: bool = False
     chapters: list[Chapter] = field(default_factory=list)
     completed_stages: list[str] = field(default_factory=list)
     output_mp4: str = ""
@@ -200,6 +206,10 @@ class JobState:
             "height": self.height,
             "source_lang": self.source_lang,
             "caption_source": self.caption_source,
+            "external_subtitle_sig": self.external_subtitle_sig,
+            "translate_mode_used": self.translate_mode_used,
+            "translation_engine_used": self.translation_engine_used,
+            "translation_skipped": self.translation_skipped,
             "chapters": [c.to_dict() for c in self.chapters],
             "completed_stages": list(self.completed_stages),
             "output_mp4": self.output_mp4,
@@ -223,6 +233,10 @@ class JobState:
             height=int(data.get("height", 1080)),
             source_lang=str(data.get("source_lang", "en")),
             caption_source=str(data.get("caption_source", "")),
+            external_subtitle_sig=str(data.get("external_subtitle_sig", "")),
+            translate_mode_used=str(data.get("translate_mode_used", "")),
+            translation_engine_used=str(data.get("translation_engine_used", "")),
+            translation_skipped=bool(data.get("translation_skipped", False)),
             chapters=[Chapter.from_dict(c) for c in data.get("chapters", [])],
             completed_stages=list(data.get("completed_stages", [])),
             output_mp4=str(data.get("output_mp4", "")),

@@ -79,9 +79,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
     "network": {
         "proxy": "",
+        "hf_endpoint": "https://hf-mirror.com",
     },
     "defaults": {
         "output_dir": "output",
+        "translate_mode": "auto",
         "run_mode": "auto",
         "voice": "zh-CN-YunyangNeural",
         "voice_rate": "+0%",
@@ -185,3 +187,12 @@ def apply_proxy_env(proxy: str) -> None:
     else:
         # Leave system proxy intact if user didn't override
         pass
+
+
+def apply_hf_endpoint_env(hf_endpoint: str) -> None:
+    """Configure HuggingFace mirror endpoint for faster-whisper model downloads."""
+    endpoint = (hf_endpoint or "").strip().rstrip("/")
+    if endpoint:
+        os.environ["HF_ENDPOINT"] = endpoint
+    else:
+        os.environ.pop("HF_ENDPOINT", None)

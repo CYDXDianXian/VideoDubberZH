@@ -175,7 +175,7 @@ class SubtitleEditorTab(ttk.Frame):
         app_cfg = self.cfg_mgr.load_config()
         trans_cfg = app_cfg.get("translation") or {}
         if not can_use_llm(trans_cfg):
-            messagebox.showwarning("提示", "单句 AI 润色需要配置大模型 API Key（或本地 Ollama）。")
+            messagebox.showwarning("提示", "单句 AI 润色需要选择大模型翻译引擎并配置 API Key（或本地 Ollama）。")
             return
         seg = self.segments[self.selected_idx]
         proxy = str((app_cfg.get("network") or {}).get("proxy") or "")

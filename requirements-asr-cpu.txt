@@ -1,0 +1,3 @@
+# 独立打包内置的本地 Whisper 语音识别组件（CPU int8 开箱即用；Windows 独立版如需 GPU 加速可将 CUDA 12 运行库放入 cuda_libs/ 目录）
+faster-whisper>=1.1.0
+ctranslate2>=4.5.0

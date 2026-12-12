@@ -7,12 +7,12 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
-from app.config import AppConfigManager, apply_proxy_env
+from app.config import AppConfigManager, apply_hf_endpoint_env, apply_proxy_env
 from app.core.ingest import is_url, run_ingest
 from app.core.muxer import run_mux_video
-from app.core.segmenter import run_segmenter
+from app.core.segmenter import SubtitleDetectionResult, detect_subtitle_language, run_segmenter
 from app.core.subtitles import run_build_subtitles
-from app.core.translator import run_translation
+from app.core.translator import _sanitize_tts_text, run_translation
 from app.core.tts_align import run_tts_and_align
 from app.core.verifier import verify_outputs
 from app.env import sanitize_filename
@@ -20,6 +20,17 @@ from app.models import JobConfig, JobState, STAGE_LABELS, STAGE_ORDER, Segment
 
 LogCallback = Callable[[str], None]
 StageCallback = Callable[[str, str, float, str], None]  # (stage_key, status, frac, msg)
+
+
+def _subtitle_fingerprint(path_str: str) -> str:
+    raw = (path_str or "").strip()
+    if not raw:
+        return ""
+    p = Path(raw)
+    if not p.is_file():
+        return raw
+    st = p.stat()
+    return f"{p.resolve()}|{st.st_size}|{st.st_mtime_ns}"
 
 
 def compute_job_id(input_source: str) -> str:
@@ -123,9 +134,15 @@ class VideoDubbingPipeline:
         self._cancel_event.clear()
         app_cfg = self.cfg_mgr.load_config()
         trans_cfg = dict(app_cfg.get("translation") or {})
+        raw_engine = (job_cfg.translation_engine or str(trans_cfg.get("engine") or "llm")).strip().lower()
+        effective_engine = raw_engine if raw_engine in ("llm", "free") else "llm"
+        trans_cfg["engine"] = effective_engine
+
         proxy = job_cfg.proxy.strip() or str((app_cfg.get("network") or {}).get("proxy") or "").strip()
         job_cfg.proxy = proxy
         apply_proxy_env(proxy)
+        hf_endpoint = str((app_cfg.get("network") or {}).get("hf_endpoint") or "").strip()
+        apply_hf_endpoint_env(hf_endpoint)
 
         glossary = self.cfg_mgr.get_glossary_terms(job_cfg.glossary_name)
         output_dir = self.cfg_mgr.resolve_output_dir(job_cfg.output_dir)
@@ -151,6 +168,29 @@ class VideoDubbingPipeline:
         if from_stage:
             state.invalidate_from(from_stage)
             self._log(f"[Pipeline] 从阶段「{STAGE_LABELS.get(from_stage, from_stage)}」开始续跑...")
+
+        ext_sub_sig = _subtitle_fingerprint(job_cfg.external_subtitle)
+        if not resume_job_dir and not from_stage and state.completed_stages:
+            if ext_sub_sig != state.external_subtitle_sig and (ext_sub_sig or state.external_subtitle_sig):
+                state.invalidate_from("ingest")
+                self._log("[Pipeline] 检测到外挂字幕变更，自动从阶段 1 重新加载字幕并生成配音。")
+            elif (
+                job_cfg.translate_mode in ("skip", "translate")
+                and state.translate_mode_used
+                and job_cfg.translate_mode != state.translate_mode_used
+            ):
+                state.invalidate_from("segment")
+                self._log("[Pipeline] 检测到字幕翻译模式变更，自动从阶段 2 重新处理句段。")
+            elif (
+                state.translate_mode_used != "skip"
+                and state.translation_engine_used in ("llm", "free")
+                and effective_engine != state.translation_engine_used
+            ):
+                state.invalidate_from("translate")
+                self._log(
+                    f"[Pipeline] 检测到翻译引擎切换 ({state.translation_engine_used} -> {effective_engine})，"
+                    "自动从阶段 3 重新翻译。"
+                )
 
         # Save active job_config snapshot
         (job_dir / "job_config.json").write_text(
@@ -179,19 +219,61 @@ class VideoDubbingPipeline:
             save_job_state(state)
             self._stage("ingest", "done", 1.0, "完成")
 
+        # Determine whether translation should be skipped (pre-translated Chinese subtitles)
+        det: SubtitleDetectionResult | None = None
+        caption_path_str = str(meta.get("caption_path") or "")
+        if caption_path_str and Path(caption_path_str).is_file():
+            det = detect_subtitle_language(Path(caption_path_str))
+
+        if from_stage in ("tts_align", "subtitles", "mux"):
+            skip_translation = state.translation_skipped
+            skip_reason = "复用断点模式（已跳过翻译）" if skip_translation else ""
+        else:
+            t_mode = (job_cfg.translate_mode or "auto").strip().lower()
+            if t_mode == "skip":
+                skip_translation = True
+                skip_reason = "用户指定跳过翻译（直接使用现成中文字幕）"
+            elif t_mode == "translate":
+                skip_translation = False
+                skip_reason = ""
+            else:
+                skip_translation = bool(det and det.is_chinese)
+                skip_reason = f"自动识别跳过翻译：{det.reason}" if (skip_translation and det) else ""
+
+            new_mode_used = "skip" if skip_translation else "translate"
+            if (
+                not resume_job_dir
+                and not from_stage
+                and state.translate_mode_used in ("skip", "translate")
+                and new_mode_used != state.translate_mode_used
+            ):
+                state.invalidate_from("segment")
+                self._log(f"[Pipeline] 字幕处理模式变化 ({state.translate_mode_used} -> {new_mode_used})，已重置分句与翻译缓存。")
+
+            state.external_subtitle_sig = ext_sub_sig
+            state.translation_skipped = skip_translation
+            state.translate_mode_used = new_mode_used
+            state.translation_engine_used = "skip" if skip_translation else effective_engine
+            save_job_state(state)
+
+            if det is not None and not skip_translation and t_mode == "auto":
+                self._log(f"[Pipeline] 字幕语言检测: {det.reason} -> 将使用「{'AI 大模型精翻' if effective_engine == 'llm' else '免费机翻'}」执行翻译。")
+
         # Stage 2: Segment
         seg_src_path = job_dir / "segments_source.json"
         if "segment" in state.completed_stages and seg_src_path.is_file():
             segments = [Segment.from_dict(x) for x in json.loads(seg_src_path.read_text(encoding="utf-8"))]
             self._stage("segment", "done", 1.0, f"已复用 ({len(segments)} 句)")
         else:
-            self._stage("segment", "running", 0.0, "正在重组语义句段...")
+            self._stage("segment", "running", 0.0, "正在解析并组织句段...")
             segments = run_segmenter(
                 job_dir=job_dir,
                 state=state,
                 meta=meta,
                 log=self._log,
                 progress=lambda f, m: self._stage("segment", "running", f, m),
+                preserve_cues=skip_translation,
+                is_bilingual=bool(det and det.kind == "bilingual_zh"),
             )
             state.mark_stage_done("segment")
             save_job_state(state)
@@ -203,6 +285,20 @@ class VideoDubbingPipeline:
             segments = [Segment.from_dict(x) for x in json.loads(seg_zh_path.read_text(encoding="utf-8"))]
             self._stage("translate", "done", 1.0, "已复用译文稿")
             self._log("[Pipeline] 跳过阶段 3 (已加载保存的中文译文稿)")
+        elif skip_translation:
+            for s in segments:
+                if not s.sub_text:
+                    s.sub_text = s.text_src
+                if not s.tts_text:
+                    s.tts_text = _sanitize_tts_text(s.sub_text)
+            seg_zh_path.write_text(
+                json.dumps([s.to_dict() for s in segments], ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            state.mark_stage_done("translate")
+            save_job_state(state)
+            self._stage("translate", "done", 1.0, "已跳过翻译（现成中文字幕）")
+            self._log(f"[Pipeline] 跳过阶段 3 ({skip_reason})，未调用任何翻译引擎，直接进入配音。")
         else:
             self._stage("translate", "running", 0.0, "正在执行语境翻译...")
             segments = run_translation(
@@ -224,7 +320,7 @@ class VideoDubbingPipeline:
 
         # Pause for human subtitle review if requested (unless explicitly resuming past translate)
         if job_cfg.run_mode == "pause_review" and from_stage not in ("tts_align", "subtitles", "mux"):
-            self._log("[Pipeline] 已在翻译完成后暂停。请在「字幕与配音审校」页检查修改译文后，点击「继续合成成片」。")
+            self._log("[Pipeline] 已在翻译/字幕准备完成后暂停。请在「字幕与配音审校」页检查修改后，点击「继续合成成片」。")
             return state, True
 
         # Stage 4: TTS & Alignment
@@ -244,6 +340,7 @@ class VideoDubbingPipeline:
                 log=self._log,
                 progress=lambda f, m: self._stage("tts_align", "running", f, m),
                 cancel_check=self.is_cancelled,
+                allow_llm_compress=not skip_translation,
             )
             state.mark_stage_done("tts_align")
             save_job_state(state)

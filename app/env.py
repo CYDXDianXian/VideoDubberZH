@@ -12,18 +12,33 @@ from pathlib import Path
 from typing import Any
 
 
+def is_frozen_app() -> bool:
+    """Return True when running from a PyInstaller-frozen standalone bundle."""
+    return bool(getattr(sys, "frozen", False))
+
+
 def get_app_root() -> Path:
     """Writable directory for config.json, jobs/, and default output/."""
-    if getattr(sys, "frozen", False):
+    if is_frozen_app():
         return Path(sys.executable).resolve().parent
     return Path(__file__).resolve().parent.parent
 
 
 def get_resource_root() -> Path:
     """Read-only bundled resources directory (presets/, etc.)."""
-    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+    if is_frozen_app() and hasattr(sys, "_MEIPASS"):
         return Path(getattr(sys, "_MEIPASS"))
     return Path(__file__).resolve().parent.parent
+
+
+def get_whisper_models_dir() -> Path:
+    """Writable directory for downloaded or offline Whisper CTranslate2 models."""
+    return get_app_root() / "models" / "whisper"
+
+
+def get_cuda_libs_dir() -> Path:
+    """Optional external CUDA 12 DLL directory next to the executable."""
+    return get_app_root() / "cuda_libs"
 
 
 def sanitize_filename(name: str, max_len: int = 80) -> str:
@@ -134,10 +149,25 @@ _CUDA_DLL_HANDLES: list[Any] = []
 
 
 def inject_cuda_dlls() -> list[str]:
-    """Add pip-installed NVIDIA CUDA DLL directories to Windows DLL search path."""
+    """Add pip-installed or external CUDA DLL directories to Windows DLL search path."""
     added: list[str] = []
     if os.name != "nt" or not hasattr(os, "add_dll_directory"):
         return added
+
+    candidate_dirs: list[Path] = []
+    cuda_libs_dir = get_cuda_libs_dir()
+    if cuda_libs_dir.is_dir():
+        if any(cuda_libs_dir.glob("*.dll")):
+            candidate_dirs.append(cuda_libs_dir)
+        candidate_dirs.append(cuda_libs_dir / "bin")
+        for sub in ("cublas", "cudnn", "cuda_runtime"):
+            candidate_dirs.append(cuda_libs_dir / "nvidia" / sub / "bin")
+
+    res_root = get_resource_root()
+    candidate_dirs.append(res_root / "cuda_libs")
+    for sub in ("cublas", "cudnn", "cuda_runtime"):
+        candidate_dirs.append(res_root / "nvidia" / sub / "bin")
+
     roots: list[Path] = []
     try:
         roots.extend(Path(p) for p in site.getsitepackages())
@@ -149,23 +179,24 @@ def inject_cuda_dlls() -> list[str]:
             roots.append(Path(user_site))
     except Exception:
         pass
-
-    seen: set[str] = set()
     for root in roots:
         nvidia_dir = root / "nvidia"
         if not nvidia_dir.is_dir():
             continue
         for sub in ("cublas", "cudnn", "cuda_runtime"):
-            bin_dir = nvidia_dir / sub / "bin"
-            key = str(bin_dir).lower()
-            if bin_dir.is_dir() and key not in seen:
-                seen.add(key)
-                try:
-                    _CUDA_DLL_HANDLES.append(os.add_dll_directory(str(bin_dir)))
-                    os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
-                    added.append(str(bin_dir))
-                except OSError:
-                    pass
+            candidate_dirs.append(nvidia_dir / sub / "bin")
+
+    seen: set[str] = set()
+    for bin_dir in candidate_dirs:
+        key = str(bin_dir).lower()
+        if bin_dir.is_dir() and key not in seen:
+            seen.add(key)
+            try:
+                _CUDA_DLL_HANDLES.append(os.add_dll_directory(str(bin_dir)))
+                os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+                added.append(str(bin_dir))
+            except OSError:
+                pass
     return added
 
 
@@ -252,4 +283,6 @@ def get_environment_summary() -> dict[str, Any]:
         "nvenc": nvenc,
         "whisper": whisper,
         "yt_dlp": yt_dlp_ver,
+        "frozen": is_frozen_app(),
+        "whisper_models_dir": str(get_whisper_models_dir()),
     }

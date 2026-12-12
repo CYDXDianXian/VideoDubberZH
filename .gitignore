@@ -18,6 +18,8 @@ user_glossaries.json
 # Runtime working data & media outputs
 jobs/
 output/
+models/
+cuda_libs/
 *.mp4
 *.mkv
 *.mov

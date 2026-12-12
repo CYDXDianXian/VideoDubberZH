@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
+
+os.environ.setdefault("ORT_DISABLE_TELEMETRY", "1")
+os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
 from app import __version__
 from app.config import AppConfigManager
@@ -22,7 +26,7 @@ def _configure_stdio_utf8() -> None:
                 pass
 
 
-def _run_self_check() -> int:
+def _run_self_check(require_whisper: bool = False) -> int:
     print(f"VideoDubberZH v{__version__} - Self Check")
     env = get_environment_summary()
     for k, v in env.items():
@@ -34,6 +38,31 @@ def _run_self_check() -> int:
     gloss = mgr.load_glossaries()
     print(f"  glossaries loaded: {list(gloss.keys())}")
     assert "translation" in cfg and "defaults" in cfg
+
+    if require_whisper:
+        if not env.get("whisper"):
+            raise RuntimeError("Whisper runtime check failed: faster_whisper not found.")
+        import av  # type: ignore
+        import ctranslate2  # type: ignore
+        import faster_whisper  # type: ignore
+        import huggingface_hub  # type: ignore
+        import onnxruntime  # type: ignore
+        import tokenizers  # type: ignore
+        from faster_whisper import WhisperModel  # noqa: F401  # type: ignore
+
+        assets_dir = Path(faster_whisper.__file__).resolve().parent / "assets"
+        vad_assets = sorted(p.name for p in assets_dir.glob("*.onnx")) if assets_dir.is_dir() else []
+        if not vad_assets:
+            raise RuntimeError(f"Whisper VAD ONNX asset missing under: {assets_dir}")
+        print(
+            "  whisper runtime verified OK "
+            f"(ctranslate2={getattr(ctranslate2, '__version__', 'unknown')}, "
+            f"onnxruntime={getattr(onnxruntime, '__version__', 'unknown')}, "
+            f"av={getattr(av, '__version__', 'unknown')}, "
+            f"huggingface_hub={getattr(huggingface_hub, '__version__', 'unknown')}, "
+            f"tokenizers={getattr(tokenizers, '__version__', 'unknown')}, "
+            f"vad_assets={vad_assets})"
+        )
 
     # Verify GUI widgets instantiate cleanly (without blocking mainloop)
     from app.gui.app_window import VideoDubberApp, _make_root
@@ -55,8 +84,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("source", nargs="?", default="", help="视频链接 (YouTube/B站等) 或本地视频路径")
     p.add_argument("--gui", action="store_true", help="强制打开桌面图形界面")
     p.add_argument("--self-check", action="store_true", help="执行环境与界面自检后退出")
+    p.add_argument("--require-whisper", action="store_true", help="自检时强制校验内置本地 Whisper 运行库完整性")
     p.add_argument("-o", "--output", default="output", help="成品输出目录 (默认: output)")
     p.add_argument("--sub", dest="external_subtitle", default="", help="可选外挂字幕文件路径 (.srt/.vtt/.json3)")
+    p.add_argument(
+        "--engine",
+        choices=["llm", "free"],
+        default="",
+        help="翻译引擎覆盖: llm (AI大模型精翻) 或 free (免费在线机翻)",
+    )
+    p.add_argument(
+        "--translate-mode",
+        choices=["auto", "skip", "translate"],
+        default="",
+        help="字幕翻译模式: auto (中文字幕自动跳过) / skip (跳过翻译直接配音) / translate (强制翻译)",
+    )
+    p.add_argument(
+        "--skip-translate",
+        action="store_true",
+        help="已是中文字幕，跳过翻译直接配音（等同于 --translate-mode skip）",
+    )
     p.add_argument("--voice", default="", help="Edge-TTS 音色名 (默认: zh-CN-YunyangNeural)")
     p.add_argument("--rate", default="", help="基础语速微调 (如 +0%%, +5%%, -5%%)")
     p.add_argument("--max-speed", type=float, default=0.0, help="自动防重叠加速舒适上限 (默认: 1.28)")
@@ -89,7 +136,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     if args.self_check:
-        return _run_self_check()
+        return _run_self_check(require_whisper=args.require_whisper)
 
     if args.gui or (not args.source and not args.resume):
         from app.gui.app_window import run_gui
@@ -101,10 +148,18 @@ def main(argv: list[str] | None = None) -> int:
     app_cfg = cfg_mgr.load_config()
     d = app_cfg.get("defaults") or {}
 
+    translate_mode = (
+        "skip"
+        if args.skip_translate
+        else (args.translate_mode or str(d.get("translate_mode") or "auto"))
+    )
+
     job_cfg = JobConfig(
         input_source=args.source,
         output_dir=args.output or str(d.get("output_dir") or "output"),
         external_subtitle=args.external_subtitle,
+        translate_mode=translate_mode,
+        translation_engine=args.engine,
         run_mode="pause_review" if args.pause_review else "auto",
         voice=args.voice or str(d.get("voice") or "zh-CN-YunyangNeural"),
         voice_rate=args.rate or str(d.get("voice_rate") or "+0%"),
