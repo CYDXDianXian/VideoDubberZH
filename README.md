@@ -72,8 +72,9 @@ pip install -r requirements.txt
 
 ### 2. 启动桌面图形界面（GUI）
 
-- **无黑框直接启动**：双击 [启动工具.vbs](启动工具.vbs)
-- **带控制台日志启动**：双击 [启动工具.bat](启动工具.bat)
+- **Windows 无黑框直接启动**：双击 [启动工具.vbs](启动工具.vbs)
+- **Windows 带控制台日志启动**：双击 [启动工具.bat](启动工具.bat)
+- **macOS 一键启动**：双击 [启动工具.command](启动工具.command)（首次运行会自动检测 Python 3.10+ / Tkinter 并创建 `.venv` 安装依赖；若 Homebrew Python 缺少 Tkinter 会给出精确安装命令）
 - **命令行启动 GUI**：
   ```powershell
   python main.py
@@ -128,6 +129,7 @@ python main.py --self-check
 ├── main.py                 # GUI / CLI 统一入口
 ├── 启动工具.vbs             # Windows 无黑框快捷启动
 ├── 启动工具.bat             # Windows 控制台调试启动
+├── 启动工具.command         # macOS Finder 一键双击启动（自动配置 .venv）
 ├── config.example.json     # 配置文件模板
 ├── requirements.txt        # 基础运行依赖
 ├── requirements-asr.txt    # 源码模式本地 Whisper GPU 依赖
