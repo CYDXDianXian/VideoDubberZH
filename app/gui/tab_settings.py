@@ -1,20 +1,30 @@
 from __future__ import annotations
 
+from pathlib import Path
 import os
 import subprocess
 import sys
 import threading
 import tkinter as tk
-from tkinter import messagebox, simpledialog, ttk
+from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Callable
 
 from app.config import AppConfigManager, LLM_PRESETS, apply_hf_endpoint_env
+from app.core.glossary import (
+    GlossaryMergeStats,
+    GlossaryParseResult,
+    export_glossary_file,
+    merge_glossary_terms,
+    parse_glossary_text,
+    read_text_with_fallback,
+)
 from app.core.translator import test_llm_connection
 from app.env import (
     get_app_root,
     get_environment_summary,
     get_whisper_models_dir,
     is_frozen_app,
+    sanitize_filename,
     subprocess_no_window_kwargs,
 )
 
@@ -117,10 +127,14 @@ class SettingsTab(ttk.Frame):
         g_top.pack(fill="x", pady=(0, 6))
         ttk.Label(g_top, text="当前术语表:").pack(side="left")
         self.gloss_var = tk.StringVar()
-        self.gloss_cb = ttk.Combobox(g_top, textvariable=self.gloss_var, state="readonly", width=26)
+        self.gloss_cb = ttk.Combobox(g_top, textvariable=self.gloss_var, state="readonly", width=24)
         self.gloss_cb.pack(side="left", padx=6)
         self.gloss_cb.bind("<<ComboboxSelected>>", lambda _e: self._refresh_glossary_table())
+        self.gloss_count_var = tk.StringVar(value="共 0 条")
+        ttk.Label(g_top, textvariable=self.gloss_count_var, foreground="#555555").pack(side="left", padx=(0, 8))
         ttk.Button(g_top, text="新建术语表", command=self._new_glossary).pack(side="left", padx=3)
+        ttk.Button(g_top, text="批量导入", command=self._open_batch_import_dialog).pack(side="left", padx=3)
+        ttk.Button(g_top, text="导出术语表", command=self._export_glossary).pack(side="left", padx=3)
         ttk.Button(g_top, text="保存术语表", command=self._save_glossaries).pack(side="right", padx=3)
 
         g_mid = ttk.Frame(gloss_frame)
@@ -134,6 +148,7 @@ class SettingsTab(ttk.Frame):
         self.g_tree.configure(yscrollcommand=vsb.set)
         self.g_tree.pack(side="left", fill="both", expand=True)
         vsb.pack(side="right", fill="y")
+        self.g_tree.bind("<<TreeviewSelect>>", self._on_glossary_row_select)
 
         g_add = ttk.Frame(gloss_frame)
         g_add.pack(fill="x", pady=(6, 0))
@@ -258,6 +273,16 @@ class SettingsTab(ttk.Frame):
         terms = (self.glossaries.get(name) or {}).get("terms") or {}
         for k, v in terms.items():
             self.g_tree.insert("", "end", values=(k, v))
+        self.gloss_count_var.set(f"共 {len(terms)} 条")
+
+    def _on_glossary_row_select(self, _event: object = None) -> None:
+        sel = self.g_tree.selection()
+        if len(sel) != 1:
+            return
+        vals = self.g_tree.item(sel[0], "values")
+        if len(vals) >= 2:
+            self.term_src_var.set(str(vals[0]))
+            self.term_zh_var.set(str(vals[1]))
 
     def _new_glossary(self) -> None:
         name = simpledialog.askstring("新建术语表", "请输入新术语表名称（如：Unreal Engine / 财务课程）：")
@@ -288,10 +313,101 @@ class SettingsTab(ttk.Frame):
         sel = self.g_tree.selection()
         if not name or not sel:
             return
-        src = str(self.g_tree.item(sel[0], "values")[0])
         terms = (self.glossaries.get(name) or {}).get("terms") or {}
-        terms.pop(src, None)
+        for item_id in sel:
+            vals = self.g_tree.item(item_id, "values")
+            if vals:
+                terms.pop(str(vals[0]), None)
         self._refresh_glossary_table()
+
+    def apply_batch_import(
+        self,
+        result: GlossaryParseResult,
+        target_name: str,
+        *,
+        mode: str = "overwrite",
+        import_multi_separately: bool = False,
+        auto_save: bool = True,
+    ) -> dict[str, GlossaryMergeStats]:
+        """Apply parsed glossary terms into one or multiple glossaries."""
+        stats_by_name: dict[str, GlossaryMergeStats] = {}
+
+        if import_multi_separately and result.multi_glossaries:
+            first_name = ""
+            for g_name, g_entry in result.multi_glossaries.items():
+                entry = self.glossaries.setdefault(
+                    g_name,
+                    {"description": str(g_entry.get("description") or "用户自定义术语表"), "terms": {}},
+                )
+                if not entry.get("description") and g_entry.get("description"):
+                    entry["description"] = str(g_entry["description"])
+                existing = entry.get("terms") or {}
+                merged, stats = merge_glossary_terms(existing, g_entry.get("terms") or {}, mode=mode)
+                entry["terms"] = merged
+                stats_by_name[g_name] = stats
+                if not first_name:
+                    first_name = g_name
+            if first_name:
+                self.gloss_var.set(first_name)
+        else:
+            clean_target = target_name.strip()
+            if not clean_target:
+                raise ValueError("目标术语表名称不能为空")
+            entry = self.glossaries.setdefault(clean_target, {"description": "用户自定义术语表", "terms": {}})
+            existing = entry.get("terms") or {}
+            merged, stats = merge_glossary_terms(existing, result.terms, mode=mode)
+            entry["terms"] = merged
+            stats_by_name[clean_target] = stats
+            self.gloss_var.set(clean_target)
+
+        self.gloss_cb["values"] = list(self.glossaries.keys())
+        self._refresh_glossary_table()
+
+        if auto_save:
+            self.cfg_mgr.save_glossaries(self.glossaries)
+            self.on_glossaries_changed()
+
+        total_added = sum(s.added for s in stats_by_name.values())
+        total_updated = sum(s.updated for s in stats_by_name.values())
+        total_skipped = sum(s.skipped_existing for s in stats_by_name.values())
+        save_note = "并已保存生效" if auto_save else "（尚未保存，请记得点击保存术语表）"
+        self.log_fn(
+            f"[Settings] 批量导入完成（涉及 {len(stats_by_name)} 个术语表）："
+            f"新增 {total_added} 条，更新 {total_updated} 条，跳过已有 {total_skipped} 条{save_note}。"
+        )
+        return stats_by_name
+
+    def _open_batch_import_dialog(self) -> None:
+        GlossaryBatchImportDialog(self)
+
+    def _export_glossary(self) -> None:
+        name = self.gloss_var.get()
+        entry = self.glossaries.get(name) or {}
+        terms = entry.get("terms") or {}
+        if not name or not terms:
+            messagebox.showinfo("提示", "当前术语表为空，暂无可导出的词汇。")
+            return
+        desc = str(entry.get("description") or "")
+        safe_name = sanitize_filename(name, max_len=40)
+        path = filedialog.asksaveasfilename(
+            title="导出专业术语表",
+            initialfile=f"{safe_name}.csv",
+            defaultextension=".csv",
+            filetypes=[
+                ("CSV 表格 (*.csv)", "*.csv"),
+                ("JSON 文件 (*.json)", "*.json"),
+                ("纯文本 (*.txt)", "*.txt"),
+                ("TSV 文件 (*.tsv)", "*.tsv"),
+            ],
+        )
+        if not path:
+            return
+        try:
+            count = export_glossary_file(Path(path), {str(k): str(v) for k, v in terms.items()}, description=desc)
+            self.log_fn(f"[Settings] 已导出术语表「{name}」（{count} 条）至: {path}")
+            messagebox.showinfo("导出成功", f"已导出术语表「{name}」共 {count} 条词汇至：\n{path}")
+        except Exception as exc:
+            messagebox.showerror("导出失败", f"导出术语表失败: {exc}")
 
     def _save_glossaries(self) -> None:
         self.cfg_mgr.save_glossaries(self.glossaries)
@@ -368,3 +484,308 @@ class SettingsTab(ttk.Frame):
             self._run_pip_task(["install", "-r", str(req)], "安装本地 Whisper GPU 组件")
         else:
             self._run_pip_task(["install", "faster-whisper"], "安装本地 Whisper 组件")
+
+
+class GlossaryBatchImportDialog(tk.Toplevel):
+    """Modal dialog for batch-importing domain glossary terms from text or files."""
+
+    def __init__(self, parent_tab: SettingsTab) -> None:
+        super().__init__(parent_tab.winfo_toplevel())
+        self.parent_tab = parent_tab
+        self._loaded_format_hint = "auto"
+        self._preview_job: str | None = None
+        self._last_result = GlossaryParseResult()
+
+        self.title("批量导入专业词汇")
+        self.geometry("720x580")
+        self.minsize(620, 500)
+        self.transient(parent_tab.winfo_toplevel())
+        self.grab_set()
+
+        self._build_ui()
+        self._update_preview()
+
+    def _build_ui(self) -> None:
+        container = ttk.Frame(self, padding=12)
+        container.pack(fill="both", expand=True)
+
+        # Row 1: Target glossary
+        target_row = ttk.Frame(container)
+        target_row.pack(fill="x", pady=(0, 6))
+        ttk.Label(target_row, text="目标术语表:").pack(side="left")
+        names = list(self.parent_tab.glossaries.keys())
+        current = self.parent_tab.gloss_var.get() or (names[0] if names else "自定义术语表")
+        if current not in names:
+            names.append(current)
+        self.target_var = tk.StringVar(value=current)
+        self.target_cb = ttk.Combobox(target_row, textvariable=self.target_var, values=names, state="readonly", width=28)
+        self.target_cb.pack(side="left", padx=6)
+        self.target_cb.bind("<<ComboboxSelected>>", lambda _e: self._update_preview())
+        ttk.Button(target_row, text="新建...", command=self._new_target_glossary).pack(side="left", padx=3)
+
+        # Row 2: Multi-glossary JSON option (shown dynamically)
+        self.multi_row = ttk.Frame(container)
+        self.multi_mode_var = tk.BooleanVar(value=True)
+        self.multi_rb_sep = ttk.Radiobutton(
+            self.multi_row,
+            text="按 JSON 原表名分别导入/合并",
+            variable=self.multi_mode_var,
+            value=True,
+            command=self._update_preview,
+        )
+        self.multi_rb_sep.pack(side="left", padx=(0, 14))
+        self.multi_rb_merge = ttk.Radiobutton(
+            self.multi_row,
+            text="全部合并到上方目标术语表",
+            variable=self.multi_mode_var,
+            value=False,
+            command=self._update_preview,
+        )
+        self.multi_rb_merge.pack(side="left")
+
+        # Row 3: File loader & toolbar
+        self.file_row = ttk.Frame(container)
+        self.file_row.pack(fill="x", pady=(0, 4))
+        ttk.Button(self.file_row, text="从文件加载 (.txt/.csv/.tsv/.json)", command=self._load_file).pack(
+            side="left", padx=(0, 6)
+        )
+        ttk.Button(self.file_row, text="清空内容", command=self._clear_input).pack(side="left", padx=(0, 10))
+        self.file_info_var = tk.StringVar(value="可直接粘贴多行词汇或从文件加载")
+        ttk.Label(self.file_row, textvariable=self.file_info_var, foreground="#555555").pack(side="left", fill="x", expand=True)
+
+        # Row 4: Format guidance
+        ttk.Label(
+            container,
+            text="支持格式：原词 = 译名、原词: 译名、原词 -> 译名、Excel/Tab 复制两列、CSV 表格、Markdown 表格或 JSON。",
+            foreground="#666666",
+            wraplength=680,
+            justify="left",
+        ).pack(fill="x", pady=(0, 6))
+
+        # Row 5: Multi-line text input
+        text_frame = ttk.Frame(container)
+        text_frame.pack(fill="both", expand=True, pady=(0, 8))
+        self.input_text = tk.Text(text_frame, wrap="none", font=("Consolas", 10))
+        vsb = ttk.Scrollbar(text_frame, orient="vertical", command=self.input_text.yview)
+        hsb = ttk.Scrollbar(text_frame, orient="horizontal", command=self.input_text.xview)
+        self.input_text.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+        self.input_text.grid(row=0, column=0, sticky="nsew")
+        vsb.grid(row=0, column=1, sticky="ns")
+        hsb.grid(row=1, column=0, sticky="ew")
+        text_frame.rowconfigure(0, weight=1)
+        text_frame.columnconfigure(0, weight=1)
+        self.input_text.bind("<KeyRelease>", self._schedule_preview)
+
+        # Row 6: Live preview summary
+        preview_row = ttk.Frame(container)
+        preview_row.pack(fill="x", pady=(0, 8))
+        self.preview_var = tk.StringVar(value="等待输入词汇内容...")
+        ttk.Label(preview_row, textvariable=self.preview_var, foreground="#005FB8").pack(side="left", fill="x", expand=True)
+        self.invalid_btn = ttk.Button(preview_row, text="查看异常行", command=self._show_invalid_lines, state="disabled")
+        self.invalid_btn.pack(side="right")
+
+        # Row 7: Merge mode & auto-save
+        opt_frame = ttk.LabelFrame(container, text="冲突处理与保存选项", padding=8)
+        opt_frame.pack(fill="x", pady=(0, 10))
+
+        mode_row = ttk.Frame(opt_frame)
+        mode_row.pack(fill="x", pady=(0, 4))
+        ttk.Label(mode_row, text="遇到同名原词时:").pack(side="left", padx=(0, 8))
+        self.mode_var = tk.StringVar(value="overwrite")
+        for val, lbl in (
+            ("overwrite", "覆盖已有译名（推荐）"),
+            ("skip", "跳过已有原词"),
+            ("replace", "清空当前表并替换"),
+        ):
+            ttk.Radiobutton(
+                mode_row,
+                text=lbl,
+                variable=self.mode_var,
+                value=val,
+                command=self._update_preview,
+            ).pack(side="left", padx=(0, 12))
+
+        self.auto_save_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(opt_frame, text="导入后立即保存至本地并生效（同步刷新主页面选项）", variable=self.auto_save_var).pack(
+            anchor="w"
+        )
+
+        # Row 8: Bottom buttons
+        btn_row = ttk.Frame(container)
+        btn_row.pack(fill="x")
+        ttk.Button(btn_row, text="确认导入", command=self._confirm_import).pack(side="right", padx=(6, 0))
+        ttk.Button(btn_row, text="取消", command=self._on_close).pack(side="right")
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self) -> None:
+        if self._preview_job is not None:
+            try:
+                self.after_cancel(self._preview_job)
+            except Exception:
+                pass
+            self._preview_job = None
+        self.destroy()
+
+    def _new_target_glossary(self) -> None:
+        name = simpledialog.askstring("新建目标术语表", "请输入新术语表名称：", parent=self)
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        vals = list(self.target_cb["values"])
+        if name not in vals:
+            vals.append(name)
+            self.target_cb["values"] = vals
+        self.target_var.set(name)
+        self._update_preview()
+
+    def _load_file(self) -> None:
+        path = filedialog.askopenfilename(
+            parent=self,
+            title="选择术语表文件",
+            filetypes=[
+                ("支持的术语表文件", "*.txt *.csv *.tsv *.json *.md"),
+                ("文本与表格 (*.txt;*.csv;*.tsv)", "*.txt *.csv *.tsv"),
+                ("JSON 文件 (*.json)", "*.json"),
+                ("所有文件", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        p = Path(path)
+        try:
+            content = read_text_with_fallback(p)
+        except Exception as exc:
+            messagebox.showerror("读取失败", f"无法读取文件: {exc}", parent=self)
+            return
+
+        suffix = p.suffix.lower()
+        self._loaded_format_hint = {".json": "json", ".csv": "csv", ".tsv": "tsv"}.get(suffix, "auto")
+        self.input_text.delete("1.0", "end")
+        self.input_text.insert("1.0", content)
+        self.file_info_var.set(f"已加载: {p.name}")
+        self._update_preview()
+
+    def _clear_input(self) -> None:
+        self._loaded_format_hint = "auto"
+        self.input_text.delete("1.0", "end")
+        self.file_info_var.set("可直接粘贴多行词汇或从文件加载")
+        self._update_preview()
+
+    def _schedule_preview(self, _event: object = None) -> None:
+        if self._preview_job is not None:
+            try:
+                self.after_cancel(self._preview_job)
+            except Exception:
+                pass
+        self._preview_job = self.after(200, self._update_preview)
+
+    def _update_preview(self) -> None:
+        self._preview_job = None
+        raw = self.input_text.get("1.0", "end")
+        res = parse_glossary_text(raw, format_hint=self._loaded_format_hint)
+        self._last_result = res
+
+        if res.multi_glossaries:
+            self.multi_rb_sep.configure(text=f"按 JSON 原表名分别导入/合并（共 {len(res.multi_glossaries)} 个表）")
+            if not self.multi_row.winfo_manager():
+                self.multi_row.pack(fill="x", pady=(0, 6), before=self.file_row)
+        else:
+            if self.multi_row.winfo_manager():
+                self.multi_row.pack_forget()
+
+        if not raw.strip():
+            self.preview_var.set("等待输入词汇内容...")
+            self.invalid_btn.configure(state="disabled")
+            return
+
+        mode = self.mode_var.get()
+        if res.multi_glossaries and self.multi_mode_var.get():
+            added = updated = skipped = 0
+            for g_name, g_entry in res.multi_glossaries.items():
+                existing = (self.parent_tab.glossaries.get(g_name) or {}).get("terms") or {}
+                _, st = merge_glossary_terms(existing, g_entry.get("terms") or {}, mode=mode)
+                added += st.added
+                updated += st.updated
+                skipped += st.skipped_existing
+            detail = f"多表共 {len(res.multi_glossaries)} 个 | 预计新增 {added}、覆盖 {updated}、跳过 {skipped}"
+        else:
+            target = self.target_var.get().strip()
+            existing = (self.parent_tab.glossaries.get(target) or {}).get("terms") or {}
+            _, st = merge_glossary_terms(existing, res.terms, mode=mode)
+            detail = f"预计新增 {st.added}、覆盖 {st.updated}、跳过已有 {st.skipped_existing}"
+
+        fmt_label = {
+            "json": "JSON",
+            "multi_glossary_json": "多表 JSON",
+            "csv": "CSV",
+            "tsv": "TSV",
+            "text": "文本分隔",
+        }.get(res.detected_format, res.detected_format)
+
+        extra_parts = [f"识别格式: {fmt_label}", f"有效 {len(res.terms)} 条（{detail}）"]
+        if res.duplicate_in_input > 0:
+            extra_parts.append(f"输入内重复 {res.duplicate_in_input}")
+        if res.invalid_lines:
+            extra_parts.append(f"异常行 {len(res.invalid_lines)}")
+            self.invalid_btn.configure(state="normal")
+        else:
+            self.invalid_btn.configure(state="disabled")
+
+        self.preview_var.set(" | ".join(extra_parts))
+
+    def _show_invalid_lines(self) -> None:
+        invalids = self._last_result.invalid_lines
+        if not invalids:
+            return
+        preview = "\n".join(f"第 {ln} 行: {txt}" for ln, txt in invalids[:20])
+        if len(invalids) > 20:
+            preview += f"\n... 其余 {len(invalids) - 20} 行未展示"
+        messagebox.showinfo("无法解析的行", preview, parent=self)
+
+    def _confirm_import(self) -> None:
+        self._update_preview()
+        res = self._last_result
+        if not res.terms:
+            messagebox.showwarning("无法导入", "未解析出任何有效术语词条，请检查输入格式。", parent=self)
+            return
+
+        target = self.target_var.get().strip()
+        mode = self.mode_var.get()
+        use_multi = bool(res.multi_glossaries and self.multi_mode_var.get())
+
+        if mode == "replace":
+            if use_multi and res.multi_glossaries:
+                non_empty = [
+                    g for g in res.multi_glossaries if (self.parent_tab.glossaries.get(g) or {}).get("terms")
+                ]
+                if non_empty and not messagebox.askyesno(
+                    "确认替换",
+                    f"将清空并替换以下 {len(non_empty)} 个已有术语表中的原有词汇，是否继续？\n{', '.join(non_empty[:5])}",
+                    parent=self,
+                ):
+                    return
+            elif (self.parent_tab.glossaries.get(target) or {}).get("terms"):
+                if not messagebox.askyesno(
+                    "确认替换",
+                    f"将清空「{target}」中现有的全部词汇并替换为本次导入内容，是否继续？",
+                    parent=self,
+                ):
+                    return
+
+        stats_map = self.parent_tab.apply_batch_import(
+            res,
+            target,
+            mode=mode,
+            import_multi_separately=use_multi,
+            auto_save=self.auto_save_var.get(),
+        )
+        added = sum(s.added for s in stats_map.values())
+        updated = sum(s.updated for s in stats_map.values())
+        skipped = sum(s.skipped_existing for s in stats_map.values())
+        invalid_note = f"\n忽略异常行：{len(res.invalid_lines)} 行" if res.invalid_lines else ""
+        messagebox.showinfo(
+            "批量导入完成",
+            f"已导入 {len(stats_map)} 个术语表：\n新增 {added} 条，更新 {updated} 条，跳过已有 {skipped} 条。{invalid_note}",
+            parent=self,
+        )
+        self._on_close()
