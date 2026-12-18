@@ -240,6 +240,10 @@ jobs:
           path: artifacts
           merge-multiple: true
 
+      - name: Generate SHA-256 checksums
+        working-directory: artifacts
+        run: sha256sum VideoDubberZH-* > SHA256SUMS.txt
+
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:

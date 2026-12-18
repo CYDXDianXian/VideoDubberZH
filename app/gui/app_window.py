@@ -1,19 +1,25 @@
 from __future__ import annotations
 
+from datetime import datetime
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from typing import Callable
 
 from app import __version__
 from app.config import AppConfigManager, VOICES
 from app.core.segmenter import detect_subtitle_language
 from app.core.tts_align import preview_voice_to_file
-from app.env import get_resource_root
+from app.core.updater import UpdateCheckResult, check_for_updates as fetch_latest_update
+from app.env import get_app_root, get_resource_root
 from app.gui.tab_editor import SubtitleEditorTab
 from app.gui.tab_settings import SettingsTab
+from app.gui.update_dialog import UpdateDialog
 from app.models import JobConfig, JobState, STAGE_LABELS, STAGE_ORDER
 from app.pipeline import VideoDubbingPipeline, list_existing_jobs, load_job_state
 
@@ -53,7 +59,7 @@ def _make_root() -> tuple[tk.Tk, bool]:
 
 
 class VideoDubberApp:
-    def __init__(self, root: tk.Tk, has_dnd: bool = False) -> None:
+    def __init__(self, root: tk.Tk, has_dnd: bool = False, auto_check_updates: bool = True) -> None:
         self.root = root
         self.has_dnd = has_dnd
         self.cfg_mgr = AppConfigManager()
@@ -74,10 +80,22 @@ class VideoDubberApp:
         self.active_job_dir: Path | None = None
         self.history_jobs: list[JobState] = []
 
+        self._closing = False
+        self._checking_updates = False
+        self._update_check_after_id: str | None = None
+        self._latest_update_result: UpdateCheckResult | None = None
+        self._update_dialog: UpdateDialog | None = None
+        self.root.protocol("WM_DELETE_WINDOW", self._on_close)
+
         self._setup_style()
         self._build_ui()
         self._load_defaults()
         self._refresh_history_jobs()
+
+        if auto_check_updates and bool((self.app_cfg.get("update") or {}).get("auto_check", True)):
+            self._update_check_after_id = self._safe_after(
+                2500, lambda: self.check_for_updates(manual=False)
+            )
 
     def _setup_style(self) -> None:
         style = ttk.Style(self.root)
@@ -91,6 +109,21 @@ class VideoDubberApp:
         style.configure("Accent.TButton", font=("Microsoft YaHei UI", 10, "bold"))
 
     def _build_ui(self) -> None:
+        # Non-intrusive top update notification banner (hidden by default)
+        self.update_banner = tk.Frame(self.root, bg="#E8F3FF", padx=10, pady=6)
+        self.update_banner_var = tk.StringVar(value="")
+        tk.Label(
+            self.update_banner,
+            textvariable=self.update_banner_var,
+            bg="#E8F3FF",
+            fg="#004578",
+            font=("Microsoft YaHei UI", 9, "bold"),
+        ).pack(side="left", fill="x", expand=True)
+        ttk.Button(self.update_banner, text="关闭", width=6, command=self._hide_update_banner).pack(
+            side="right", padx=(6, 0)
+        )
+        ttk.Button(self.update_banner, text="查看并更新", command=self.open_update_dialog).pack(side="right")
+
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill="both", expand=True, padx=8, pady=8)
 
@@ -115,6 +148,7 @@ class VideoDubberApp:
             on_glossaries_changed=self._reload_glossary_choices,
             log_fn=self.append_log,
             on_settings_saved=self._on_settings_saved,
+            on_check_update=lambda: self.check_for_updates(manual=True),
         )
         self.notebook.add(self.tab_settings, text="  翻译引擎与设置  ")
 
@@ -638,6 +672,124 @@ class VideoDubberApp:
         if self.pipeline:
             self.pipeline.cancel()
             self.status_var.set("正在停止...")
+
+    def _safe_after(self, delay_ms: int, callback: Callable[[], None]) -> str | None:
+        if self._closing:
+            return None
+        try:
+            if self.root.winfo_exists():
+                return self.root.after(delay_ms, callback)
+        except (tk.TclError, RuntimeError):
+            pass
+        return None
+
+    def _on_close(self) -> None:
+        self._closing = True
+        if self._update_check_after_id is not None:
+            try:
+                self.root.after_cancel(self._update_check_after_id)
+            except Exception:
+                pass
+            self._update_check_after_id = None
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _show_update_banner(self, result: UpdateCheckResult) -> None:
+        self.update_banner_var.set(
+            f"发现新版本 v{result.latest_version}（当前 v{result.current_version}），点击右侧「查看并更新」了解详情或一键升级。"
+        )
+        if not self.update_banner.winfo_manager():
+            self.update_banner.pack(fill="x", padx=8, pady=(8, 0), before=self.notebook)
+
+    def _hide_update_banner(self) -> None:
+        if self.update_banner.winfo_manager():
+            self.update_banner.pack_forget()
+
+    def check_for_updates(self, manual: bool = False) -> None:
+        if self._closing or self._checking_updates:
+            return
+        self._update_check_after_id = None
+        self._checking_updates = True
+        self.tab_settings.set_update_status("正在检查更新...", checking=True)
+        cfg = self.cfg_mgr.load_config()
+        proxy = str((cfg.get("network") or {}).get("proxy") or "")
+
+        def worker() -> None:
+            try:
+                res = fetch_latest_update(proxy=proxy)
+                self._safe_after(0, lambda r=res: self._handle_update_check_result(r, manual=manual))
+            except Exception as exc:
+                err_txt = str(exc)
+                self._safe_after(0, lambda msg=err_txt: self._handle_update_check_error(msg, manual=manual))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _handle_update_check_result(self, result: UpdateCheckResult, *, manual: bool = False) -> None:
+        self._checking_updates = False
+        if self._closing:
+            return
+
+        cfg = self.cfg_mgr.load_config()
+        cfg.setdefault("update", {})["last_check_at"] = datetime.now().isoformat(timespec="seconds")
+        self.cfg_mgr.save_config(cfg)
+        self.app_cfg = cfg
+
+        if result.has_update:
+            self._latest_update_result = result
+            self.tab_settings.set_update_status(f"发现新版本 v{result.latest_version}", checking=False)
+            self.append_log(
+                f"[Update] 发现新版本 v{result.latest_version}（当前 v{result.current_version}）。"
+            )
+            skipped = str((cfg.get("update") or {}).get("skipped_version") or "")
+            if manual:
+                self._show_update_banner(result)
+                self.open_update_dialog()
+            elif skipped != result.latest_version:
+                self._show_update_banner(result)
+        else:
+            self.tab_settings.set_update_status("已是最新版本", checking=False)
+            self._hide_update_banner()
+            if manual:
+                messagebox.showinfo("检查更新", f"当前已是最新版本 (v{__version__})。")
+
+    def _handle_update_check_error(self, err_txt: str, *, manual: bool = False) -> None:
+        self._checking_updates = False
+        if self._closing:
+            return
+        self.tab_settings.set_update_status("检查失败", checking=False)
+        self.append_log(f"[Update] 检查更新失败: {err_txt}")
+        if manual:
+            messagebox.showerror("检查更新失败", err_txt)
+
+    def open_update_dialog(self) -> None:
+        if self._latest_update_result is None:
+            return
+        if self._update_dialog is not None:
+            try:
+                if self._update_dialog.winfo_exists():
+                    self._update_dialog.lift()
+                    self._update_dialog.focus_force()
+                    return
+            except tk.TclError:
+                pass
+        self._update_dialog = UpdateDialog(
+            self.root,
+            result=self._latest_update_result,
+            cfg_mgr=self.cfg_mgr,
+            is_busy_fn=lambda: self.running,
+            on_restart_requested=self.request_update_restart,
+            log_fn=self.append_log,
+        )
+
+    def request_update_restart(self, relaunch_source: bool = False) -> None:
+        if relaunch_source:
+            kwargs: dict[str, object] = {"cwd": str(get_app_root())}
+            if os.name != "nt":
+                kwargs["start_new_session"] = True
+            subprocess.Popen([sys.executable, *sys.argv], **kwargs)  # type: ignore[arg-type]
+        self._on_close()
 
 
 def run_gui() -> None:

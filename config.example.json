@@ -32,5 +32,10 @@
     "video_encoder": "auto",
     "glossary_name": "Blender / 3D 渲染",
     "asr_model": "small"
+  },
+  "update": {
+    "auto_check": true,
+    "skipped_version": "",
+    "last_check_at": ""
   }
 }

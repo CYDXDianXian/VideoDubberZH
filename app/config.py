@@ -98,6 +98,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "glossary_name": "Blender / 3D 渲染",
         "asr_model": "small",
     },
+    "update": {
+        "auto_check": True,
+        "skipped_version": "",
+        "last_check_at": "",
+    },
 }
 
 

@@ -69,7 +69,7 @@ def _run_self_check(require_whisper: bool = False) -> int:
 
     root, has_dnd = _make_root()
     root.withdraw()
-    app = VideoDubberApp(root, has_dnd=has_dnd)
+    app = VideoDubberApp(root, has_dnd=has_dnd, auto_check_updates=False)
     root.update_idletasks()
     print(f"  GUI initialized OK (tkinterdnd2={has_dnd}, tabs={app.notebook.index('end')})")
     root.destroy()
@@ -84,6 +84,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("source", nargs="?", default="", help="视频链接 (YouTube/B站等) 或本地视频路径")
     p.add_argument("--gui", action="store_true", help="强制打开桌面图形界面")
     p.add_argument("--self-check", action="store_true", help="执行环境与界面自检后退出")
+    p.add_argument("--check-update", action="store_true", help="检查是否有可用的最新版本并退出")
     p.add_argument("--require-whisper", action="store_true", help="自检时强制校验内置本地 Whisper 运行库完整性")
     p.add_argument("-o", "--output", default="output", help="成品输出目录 (默认: output)")
     p.add_argument("--sub", dest="external_subtitle", default="", help="可选外挂字幕文件路径 (.srt/.vtt/.json3)")
@@ -137,6 +138,28 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.self_check:
         return _run_self_check(require_whisper=args.require_whisper)
+
+    if args.check_update:
+        from app.core.updater import GITHUB_RELEASES_URL, check_for_updates
+
+        cfg_mgr = AppConfigManager()
+        app_cfg = cfg_mgr.load_config()
+        proxy = args.proxy or str((app_cfg.get("network") or {}).get("proxy") or "")
+        try:
+            res = check_for_updates(proxy=proxy)
+        except Exception as exc:
+            print(f"检查更新失败: {exc}", file=sys.stderr)
+            return 1
+        print(f"当前版本: v{res.current_version}")
+        print(f"最新版本: v{res.latest_version}")
+        if res.has_update:
+            url = res.release.html_url if res.release else GITHUB_RELEASES_URL
+            print(f"发现新版本！发布页: {url}")
+            if res.asset:
+                print(f"匹配安装包: {res.asset.name}")
+        else:
+            print("当前已是最新版本。")
+        return 0
 
     if args.gui or (not args.source and not args.resume):
         from app.gui.app_window import run_gui

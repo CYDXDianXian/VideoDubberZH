@@ -9,6 +9,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, simpledialog, ttk
 from typing import Callable
 
+from app import __version__
 from app.config import AppConfigManager, LLM_PRESETS, apply_hf_endpoint_env
 from app.core.glossary import (
     GlossaryMergeStats,
@@ -37,12 +38,14 @@ class SettingsTab(ttk.Frame):
         on_glossaries_changed: Callable[[], None],
         log_fn: Callable[[str], None],
         on_settings_saved: Callable[[dict[str, object]], None] | None = None,
+        on_check_update: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(parent, padding=10)
         self.cfg_mgr = cfg_mgr
         self.on_glossaries_changed = on_glossaries_changed
         self.log_fn = log_fn
         self.on_settings_saved = on_settings_saved
+        self.on_check_update = on_check_update
 
         self.app_cfg = self.cfg_mgr.load_config()
         self.glossaries = self.cfg_mgr.load_glossaries()
@@ -163,7 +166,7 @@ class SettingsTab(ttk.Frame):
 
         # 3. Environment & Maintenance section
         env_frame = ttk.LabelFrame(self, text="运行环境状态与组件维护", padding=8)
-        env_frame.pack(fill="x")
+        env_frame.pack(fill="x", pady=(0, 8))
 
         self.env_var = tk.StringVar(value="正在检测本地运行环境...")
         ttk.Label(env_frame, textvariable=self.env_var, wraplength=820, justify="left").pack(side="left", fill="x", expand=True)
@@ -176,6 +179,26 @@ class SettingsTab(ttk.Frame):
         self.whisper_btn.pack(side="left", padx=3)
         if is_frozen_app():
             self.ytdlp_btn.configure(text="yt-dlp 已内置", state="disabled")
+
+        # 4. Version & Auto-Update section
+        upd_frame = ttk.LabelFrame(self, text="版本与自动更新", padding=8)
+        upd_frame.pack(fill="x")
+
+        upd_left = ttk.Frame(upd_frame)
+        upd_left.pack(side="left", fill="x", expand=True)
+        ttk.Label(upd_left, text=f"当前版本: v{__version__}").pack(side="left", padx=(0, 12))
+        self.update_status_var = tk.StringVar(value="状态: 尚未检查")
+        ttk.Label(upd_left, textvariable=self.update_status_var, foreground="#555555").pack(side="left")
+
+        self.check_update_btn = ttk.Button(upd_frame, text="检查更新", command=self._on_check_update_clicked)
+        self.check_update_btn.pack(side="right", padx=(8, 0))
+        self.auto_check_update_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            upd_frame,
+            text="启动时自动检查更新",
+            variable=self.auto_check_update_var,
+            command=self._on_auto_check_toggled,
+        ).pack(side="right", padx=(0, 8))
 
     def _load_into_widgets(self) -> None:
         t = self.app_cfg.get("translation") or {}
@@ -191,6 +214,9 @@ class SettingsTab(ttk.Frame):
         hf_ep = str(n.get("hf_endpoint")) if "hf_endpoint" in n else "https://hf-mirror.com"
         self.hf_endpoint_var.set(hf_ep)
         apply_hf_endpoint_env(hf_ep)
+
+        u = self.app_cfg.get("update") or {}
+        self.auto_check_update_var.set(bool(u.get("auto_check", True)))
 
         names = list(self.glossaries.keys())
         self.gloss_cb["values"] = names
@@ -238,6 +264,7 @@ class SettingsTab(ttk.Frame):
         net["proxy"] = self.proxy_var.get().strip()
         net["hf_endpoint"] = self.hf_endpoint_var.get().strip()
         apply_hf_endpoint_env(str(net["hf_endpoint"]))
+        self.app_cfg.setdefault("update", {})["auto_check"] = self.auto_check_update_var.get()
         self.cfg_mgr.save_config(self.app_cfg)
         if self.on_settings_saved:
             self.on_settings_saved(self.app_cfg)
@@ -484,6 +511,25 @@ class SettingsTab(ttk.Frame):
             self._run_pip_task(["install", "-r", str(req)], "安装本地 Whisper GPU 组件")
         else:
             self._run_pip_task(["install", "faster-whisper"], "安装本地 Whisper 组件")
+
+    def _on_auto_check_toggled(self) -> None:
+        cfg = self.cfg_mgr.load_config()
+        cfg.setdefault("update", {})["auto_check"] = bool(self.auto_check_update_var.get())
+        self.cfg_mgr.save_config(cfg)
+        self.app_cfg = cfg
+        if self.on_settings_saved:
+            self.on_settings_saved(self.app_cfg)
+        state_txt = "开启" if self.auto_check_update_var.get() else "关闭"
+        self.log_fn(f"[Update] 已{state_txt}启动时自动检查更新。")
+
+    def _on_check_update_clicked(self) -> None:
+        if self.on_check_update:
+            self.on_check_update()
+
+    def set_update_status(self, text: str, *, checking: bool = False) -> None:
+        clean = (text or "").strip()
+        self.update_status_var.set(clean if clean.startswith("状态:") else f"状态: {clean}")
+        self.check_update_btn.configure(state="disabled" if checking else "normal")
 
 
 class GlossaryBatchImportDialog(tk.Toplevel):
